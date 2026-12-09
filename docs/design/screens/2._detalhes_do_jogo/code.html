@@ -1,0 +1,319 @@
+<!DOCTYPE html><html lang="pt-BR" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mesh — Detalhes do Jogo</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'background': '#09090F',
+        'on-background': '#F4F4F6',
+        'surface': '#11111A',
+        'on-surface': '#F4F4F6',
+        'surface-variant': '#181824',
+        'on-surface-variant': '#9CA3AF',
+        'surface-elevated': '#202030',
+        'on-surface-elevated': '#F4F4F6',
+        'primary': '#5B21B6',
+        'on-primary': '#F4F4F6',
+        'primary-hover': '#6D28D9',
+        'primary-glow': '#7C3AED',
+        'secondary': '#8B5CF6',
+        'on-secondary': '#09090F',
+        'secondary-soft': '#A78BFA',
+        'outline': '#27223B',
+        'outline-subtle': '#1E1B2E',
+        'text-muted': '#6B7280',
+        'success': '#10B981',
+        'on-success': '#09090F',
+        'warning': '#F59E0B',
+        'on-warning': '#09090F',
+        'error': '#EF4444',
+        'on-error': '#09090F',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '20px',
+        'gutter-2xl': '24px',
+        'section': '32px',
+      },
+      fontFamily: {
+        'display': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'headline': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'title': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'body': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'label': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '42px', letterSpacing: '-0.75px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.4px', fontWeight: '700' }],
+        'headline-md': ['18px', { lineHeight: '24px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '21px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.25px', fontWeight: '600' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['11px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-background text-on-background font-body antialiased selection:bg-primary selection:text-on-primary">
+  <div class="min-h-[1024px] w-full flex bg-background" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Persistent Sidebar (220px) -->
+    <aside class="w-[220px] shrink-0 min-h-[1024px] bg-surface border-r border-outline flex flex-col justify-between z-20" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div>
+        <div class="px-gutter-lg pt-gutter-xl pb-gutter-lg flex items-center gap-gutter-md">
+          <div class="w-8 h-8 rounded bg-primary border border-primary-glow/60 flex items-center justify-center shadow-lg shadow-primary/30">
+            <svg class="w-4 h-4 text-on-primary" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z"></path>
+              <path d="M12 12L20 7.5M12 12V21M12 12L4 7.5"></path>
+            </svg>
+          </div>
+          <span class="font-headline text-headline-md tracking-wider text-on-surface" data-design-text-token="headline-md">MESH</span>
+        </div>
+
+        <nav aria-label="Menu principal" class="px-gutter-md flex flex-col gap-1 mt-2">
+          <a href="../explorar/Explorar.html" class="flex items-center gap-gutter-md px-gutter-md py-2.5 rounded bg-primary/20 text-on-surface border border-primary-glow/40">
+            <span class="material-symbols-outlined text-[20px] text-secondary-soft" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">explore</span>
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">Explorar</span>
+          </a>
+          <a href="../biblioteca/Biblioteca.html" class="flex items-center gap-gutter-md px-gutter-md py-2.5 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-variant transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">sports_esports</span>
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">Biblioteca</span>
+          </a>
+          <a href="../downloads/Downloads.html" class="flex items-center justify-between px-gutter-md py-2.5 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-variant transition-colors duration-state-change">
+            <div class="flex items-center gap-gutter-md">
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">downloading</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Downloads</span>
+            </div>
+            <span data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric" class="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-primary text-on-primary border border-primary-glow/40 font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">3</span>
+          </a>
+          <a href="../fontes/Fontes.html" class="flex items-center gap-gutter-md px-gutter-md py-2.5 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-variant transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">hub</span>
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">Fontes</span>
+          </a>
+        </nav>
+      </div>
+
+      <div class="p-gutter-md border-t border-outline flex flex-col gap-gutter-md">
+        <div class="px-gutter-sm py-2 rounded bg-surface-variant border border-outline flex items-center gap-gutter-sm">
+          <span class="w-2 h-2 rounded-full bg-success shrink-0" aria-hidden="true"></span>
+          <span class="font-body text-body-sm text-on-surface-variant truncate" data-design-text-token="body-sm">Servidor Conectado • Cloud Sync</span>
+        </div>
+
+        <div class="flex items-center justify-between gap-gutter-sm px-1">
+          <div class="flex items-center gap-gutter-sm min-w-0">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrDWRqkGGk9mBOhjwVjXaxVsZFSSx8bAS7ZW7x7UXvfMt7xIKda2Bw-o_1ExXrm8a2p0WGdo3BQSuL4vl90QrW_ae8YTiDeS3Sjmn3yUYuMOPDnn5t0teQpE8yIuA8YVPq6F09GTJjUubAD5XWEg02yU99yek2Tc533-3IKatDVRN7PJtl8w07wRbJl2hE4GMGKZ0LFNFL4vboDzCNTENsd2gvOZSDp2ycv9jkXEv5XA6zQpVNUDQww" alt="Avatar de Lucas V." class="w-8 h-8 rounded-full object-cover border border-outline shrink-0">
+            <div class="min-w-0">
+              <p class="font-label text-label-lg text-on-surface truncate" data-design-text-token="label-lg">Lucas V.</p>
+              <p class="font-mono text-mono-sm text-on-surface-variant truncate" data-design-text-token="mono-sm">Oracle Cloud</p>
+            </div>
+          </div>
+          <a href="../configuracoes/Configuracoes.html" aria-label="Configurações" class="inline-flex items-center justify-center w-8 h-8 rounded bg-surface-variant hover:bg-surface-elevated text-on-surface-variant hover:text-on-surface border border-outline transition-colors duration-state-change shrink-0">
+            <span class="material-symbols-outlined text-[18px]">settings</span>
+          </a>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="flex-1 min-w-0 flex flex-col min-h-[1024px] relative" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <!-- Topbar (64px) -->
+      <header class="h-16 shrink-0 sticky top-0 z-30 bg-background/80 backdrop-blur-md border-b border-outline px-gutter-2xl flex items-center justify-between gap-gutter-lg">
+        <a href="../explorar/Explorar.html" class="inline-flex items-center gap-1.5 text-on-surface-variant hover:text-on-surface transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span>
+          <span class="font-label text-label-lg" data-design-text-token="label-lg">Explorar</span>
+        </a>
+
+        <div class="flex-1 max-w-md mx-auto">
+          <label class="relative flex items-center">
+            <span class="material-symbols-outlined text-[18px] text-on-surface-variant absolute left-3 pointer-events-none" aria-hidden="true">search</span>
+            <input type="search" placeholder="Buscar jogos, repacks ou fontes..." class="w-full pl-9 pr-16 py-2 rounded bg-surface-variant border border-outline text-on-surface placeholder-on-surface-variant font-body text-body-sm focus:border-secondary focus:ring-1 focus:ring-secondary focus:outline-none">
+            <kbd class="absolute right-2.5 px-1.5 py-0.5 rounded-sm bg-surface border border-outline font-mono text-mono-sm text-on-surface-variant">Ctrl + K</kbd>
+          </label>
+        </div>
+
+        <div class="flex items-center gap-gutter-lg shrink-0">
+          <div class="px-2.5 py-1 rounded bg-surface-variant border border-outline flex items-center gap-1.5">
+            <span class="font-mono text-mono-md text-secondary-soft tabular-nums" data-design-text-token="mono-md">↓ 24.8 MB/s</span>
+          </div>
+          <div class="flex items-center gap-1" aria-label="Controles da janela">
+            <button type="button" aria-label="Minimizar para bandeja" class="w-8 h-8 rounded hover:bg-surface-variant text-on-surface-variant hover:text-on-surface inline-flex items-center justify-center transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[16px]">remove</span>
+            </button>
+            <button type="button" aria-label="Maximizar" class="w-8 h-8 rounded hover:bg-surface-variant text-on-surface-variant hover:text-on-surface inline-flex items-center justify-center transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[15px]">crop_square</span>
+            </button>
+            <button type="button" aria-label="Fechar" class="w-8 h-8 rounded hover:bg-error/20 text-on-surface-variant hover:text-error inline-flex items-center justify-center transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[16px]">close</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Progressive Blur Widescreen Backdrop -->
+      <div class="relative w-full h-56 overflow-hidden shrink-0">
+        <img src="https://lh3.googleusercontent.com/aida/ALJJyrBc2xx6fuvRy1lJ98yaubFpYy8-3gmakfnmNODuD07f0m1HPR7nkKDzcXDpe-D_a56lia8qAFExShrCpkJ471tzq7Pfi7MOmlOG0LTu2REeHRuo2F92DRkAPcdBrU6-NtARpT56dwP2CdEj734O45ueqhVcwf9c5yrJIE3fTIbLqA9ySYZNjTZOvwTmlgKLuz9fyeUm3_B6lSV56o2NGUIqbyjMYLAExB-nqJDRjAUWHZ7hzyEDN_mfx8TG-9o" alt class="w-full h-full object-cover object-center blur-sm scale-105 opacity-60">
+        <div class="absolute inset-0 bg-gradient-to-b from-background/30 via-background/70 to-background"></div>
+      </div>
+
+      <!-- Main Two-Column Content -->
+      <main class="relative -mt-28 px-gutter-2xl pb-gutter-2xl flex-1">
+        <div class="grid grid-cols-[240px_1fr] gap-gutter-2xl items-start">
+          <!-- Left Column: Cover, Actions & Metadata -->
+          <div class="flex flex-col gap-gutter-lg">
+            <div class="aspect-[2/3] w-full rounded-md overflow-hidden border border-outline bg-surface-variant shadow-2xl">
+              <img src="https://lh3.googleusercontent.com/aida/ALJJyrCcshDhxpaRXpo8tiO4M0XqLVNwxwikrozxIftRuN8NIgKp5QxUuJ3eI7IeS7EB5EcnqatlB3VQbvlGg9sp9-RmeJvChq_drrdieQs2dfwnla2WurG5mtgugH8ueg1e-7u2tgI9H9Cgf-x8pzAfSgHvyBCSTXvDqjLBDnUG6X84YI5CtDMEcuE7p-hrY38l-ct6D2d4je-ghR5giZYA_vhuSKbh8lDkIrTotp7YIr2q5GE9NJwvYlyGlnEL-EfC" alt="Capa de Cyber Odyssey 2099" class="w-full h-full object-cover">
+            </div>
+
+            <div class="flex flex-col gap-gutter-sm">
+              <button type="button" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-2.5 rounded bg-primary hover:bg-primary-hover text-on-primary border border-primary-glow/40 transition-colors duration-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">bookmark_add</span>
+                <span class="font-label text-label-lg" data-design-text-token="label-lg">Adicionar à Biblioteca</span>
+              </button>
+
+              <a href="../cloud-saves-modal/CloudSavesModal.html" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-2.5 rounded bg-surface-variant hover:bg-surface-elevated text-on-surface border border-outline hover:border-primary-glow/50 transition-colors duration-state-change">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">cloud_sync</span>
+                <span class="font-label text-label-lg" data-design-text-token="label-lg">Configurar Save</span>
+              </a>
+            </div>
+
+            <div class="rounded-md bg-surface-variant border border-outline p-gutter-lg flex flex-col gap-gutter-md">
+              <div>
+                <p class="font-label text-label-sm text-on-surface-variant uppercase tracking-wider" data-design-text-token="label-sm">Desenvolvedor</p>
+                <p class="font-body text-body-md text-on-surface mt-0.5" data-design-text-token="body-md">Kestrel Interactive</p>
+              </div>
+              <div>
+                <p class="font-label text-label-sm text-on-surface-variant uppercase tracking-wider" data-design-text-token="label-sm">Ano de Lançamento</p>
+                <p class="font-mono text-mono-md text-on-surface mt-0.5 tabular-nums" data-design-text-token="mono-md">2026</p>
+              </div>
+              <div>
+                <p class="font-label text-label-sm text-on-surface-variant uppercase tracking-wider" data-design-text-token="label-sm">Gêneros</p>
+                <div class="flex flex-wrap gap-1.5 mt-1.5">
+                  <span class="px-2 py-0.5 rounded-sm bg-surface border border-outline font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">RPG</span>
+                  <span class="px-2 py-0.5 rounded-sm bg-surface border border-outline font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Sci-Fi</span>
+                  <span class="px-2 py-0.5 rounded-sm bg-surface border border-outline font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Ação</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Column: Title, Screenshots, Synopsis & Local Sources -->
+          <div class="min-w-0 flex flex-col gap-gutter-2xl pt-2">
+            <div>
+              <h1 class="font-display text-display-lg text-on-background" data-design-text-token="display-lg">Cyber Odyssey 2099</h1>
+              <p class="font-body text-body-md text-on-surface-variant mt-gutter-sm max-w-prose text-pretty" data-design-text-token="body-md">
+                Assuma o controle de um operador cibernético em Neo-Vespera. Infiltre megacorporações orbitais, personalize implantes neurais e molde o desfecho da rede subterrânea em um RPG tático de mundo aberto.
+              </p>
+            </div>
+
+            <!-- Horizontal Screenshot Gallery -->
+            <section aria-label="Galeria de capturas de tela">
+              <div class="grid grid-cols-3 gap-gutter-md">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrAuqF6hzJI6axT0_gCnZne-SLzFufD0WjiiwqhHEtg9oorg7O1PkQ_L5tkRli4F_p4v2b5ZzcHcOcqXJRnthfC7DYZkNGq3LTFlRijS2HZWkdcxjZB7cgvJ-RmTcW7Vglnbe9E8hGp9Je1adVbix4yog9tMgXbwzd-PEoKN61EUz6c10HEbtZxKOnOlmGwKGdtFe_dKWIyfsy0VAALoYDXSXdFC3ALwMiA4KyEQtEcdv9LJRG5YFQ" alt="Captura de tela 1" class="aspect-video w-full rounded-md object-cover border border-outline">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrBFfEKrO_t9q3I8sNwbeRYmm6UB45LG9U4ffHcv1Iwwqif3clSbDXCN1rGvq1HXEMT2hVUFgvdURtjW4BxRlpY0S6CrG8N6TA6hOcavM-urEtCvOwg9YE-yEL0BEYrlYoDc-VrulBq4uv_KGVgyfoF0aF2ql58lPEI3yHOfzowAsLBuW_suOHNMNyH7m9CMVuAsW6FxFdA_GWd4sqNHEo6nWVCufs1KUE2Z9FxSDVFtRImcdXDq-Q" alt="Captura de tela 2" class="aspect-video w-full rounded-md object-cover border border-outline">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrDjF_BBYqO1IRAHkBkwnPjbIWmCC5sxt8ccKPBiR-NPnaiPFDyygrT0FTtPCC34vMaPFcB8cDje-kF-oNvITc8T1r4I18tvX1TVlQkt8pVKRetd5NvyeqiW93d2VeHkHIyD_EnSK7s-tcWYIOwlQhbPjfsMpB2Q1skihcu2DcM7djzr44_l645mHgRZx1rwJUB_ZFsBZzPHGjoMnbv1NknUU0_80JyfmPFnjGqWCbaO0PDpUKggnQ" alt="Captura de tela 3" class="aspect-video w-full rounded-md object-cover border border-outline">
+              </div>
+            </section>
+
+            <!-- Available Options (Local JSON Sources) -->
+            <section class="flex flex-col gap-gutter-md">
+              <div class="flex items-center justify-between">
+                <h2 class="font-headline text-headline-md text-on-background" data-design-text-token="headline-md">Opções Disponíveis (Fontes Locais)</h2>
+                <span class="font-mono text-mono-sm text-secondary-soft tabular-nums" data-design-text-token="mono-sm">4 releases indexados</span>
+              </div>
+
+              <div class="flex flex-col gap-gutter-md">
+                <!-- Release Card 1 -->
+                <article class="rounded-md bg-surface-variant border border-outline hover:border-primary-glow/60 p-gutter-lg flex items-center justify-between gap-gutter-lg transition-colors duration-state-change">
+                  <div class="min-w-0 flex flex-col gap-1.5">
+                    <div class="flex items-center gap-gutter-sm">
+                      <span class="px-2 py-0.5 rounded-sm bg-primary/25 border border-primary-glow/40 font-label text-label-sm text-secondary-soft" data-design-text-token="label-sm">FitGirl</span>
+                      <span class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">64.2 GB</span>
+                      <span class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">• 04/12/2026</span>
+                    </div>
+                    <h3 class="font-mono text-mono-md text-on-surface truncate" data-design-text-token="mono-md">Cyber.Odyssey.2099.v2.1.Ultimate.Edition-FitGirl</h3>
+                  </div>
+                  <a href="../downloads/Downloads.html" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="shrink-0 inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-2.5 rounded bg-primary hover:bg-primary-hover text-on-primary border border-primary-glow/40 transition-colors duration-state-change">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
+                    <span class="font-label text-label-lg" data-design-text-token="label-lg">Baixar via Torrent</span>
+                  </a>
+                </article>
+
+                <!-- Release Card 2 -->
+                <article class="rounded-md bg-surface-variant border border-outline hover:border-primary-glow/60 p-gutter-lg flex items-center justify-between gap-gutter-lg transition-colors duration-state-change">
+                  <div class="min-w-0 flex flex-col gap-1.5">
+                    <div class="flex items-center gap-gutter-sm">
+                      <span class="px-2 py-0.5 rounded-sm bg-surface-elevated border border-outline font-label text-label-sm text-on-surface" data-design-text-token="label-sm">DODI</span>
+                      <span class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">78.9 GB</span>
+                      <span class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">• 02/12/2026</span>
+                    </div>
+                    <h3 class="font-mono text-mono-md text-on-surface truncate" data-design-text-token="mono-md">Cyber.Odyssey.2099.v2.1.NoInstall.DirectPlay-DODI</h3>
+                  </div>
+                  <a href="../downloads/Downloads.html" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="shrink-0 inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-2.5 rounded bg-primary hover:bg-primary-hover text-on-primary border border-primary-glow/40 transition-colors duration-state-change">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
+                    <span class="font-label text-label-lg" data-design-text-token="label-lg">Baixar via Torrent</span>
+                  </a>
+                </article>
+
+                <!-- Release Card 3 -->
+                <article class="rounded-md bg-surface-variant border border-outline hover:border-primary-glow/60 p-gutter-lg flex items-center justify-between gap-gutter-lg transition-colors duration-state-change">
+                  <div class="min-w-0 flex flex-col gap-1.5">
+                    <div class="flex items-center gap-gutter-sm">
+                      <span class="px-2 py-0.5 rounded-sm bg-surface-elevated border border-outline font-label text-label-sm text-on-surface" data-design-text-token="label-sm">ElAmigos</span>
+                      <span class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">82.4 GB</span>
+                      <span class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">• 29/11/2026</span>
+                    </div>
+                    <h3 class="font-mono text-mono-md text-on-surface truncate" data-design-text-token="mono-md">Cyber.Odyssey.2099.MULTi14.ISO-ElAmigos</h3>
+                  </div>
+                  <a href="../downloads/Downloads.html" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="shrink-0 inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-2.5 rounded bg-primary hover:bg-primary-hover text-on-primary border border-primary-glow/40 transition-colors duration-state-change">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
+                    <span class="font-label text-label-lg" data-design-text-token="label-lg">Baixar via Torrent</span>
+                  </a>
+                </article>
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+
+</body></html>

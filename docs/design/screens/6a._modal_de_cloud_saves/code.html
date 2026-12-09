@@ -1,0 +1,247 @@
+<!DOCTYPE html><html lang="pt-BR" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mesh — Histórico de Cloud Saves</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'background': '#09090F',
+        'on-background': '#F4F4F6',
+        'surface': '#11111A',
+        'on-surface': '#F4F4F6',
+        'surface-variant': '#181824',
+        'on-surface-variant': '#9CA3AF',
+        'surface-elevated': '#202030',
+        'on-surface-elevated': '#F4F4F6',
+        'primary': '#5B21B6',
+        'on-primary': '#F4F4F6',
+        'primary-hover': '#6D28D9',
+        'primary-glow': '#7C3AED',
+        'secondary': '#8B5CF6',
+        'on-secondary': '#09090F',
+        'secondary-soft': '#A78BFA',
+        'outline': '#27223B',
+        'outline-subtle': '#1E1B2E',
+        'text-muted': '#6B7280',
+        'success': '#10B981',
+        'on-success': '#09090F',
+        'warning': '#F59E0B',
+        'on-warning': '#09090F',
+        'error': '#EF4444',
+        'on-error': '#09090F',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '20px',
+        'gutter-2xl': '24px',
+        'section': '32px',
+      },
+      fontFamily: {
+        'display': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'headline': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'title': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'body': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'label': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '42px', letterSpacing: '-0.75px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.4px', fontWeight: '700' }],
+        'headline-md': ['18px', { lineHeight: '24px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '21px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.25px', fontWeight: '600' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['11px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-background text-on-background font-body antialiased selection:bg-primary selection:text-on-primary">
+  <div class="min-h-[1024px] w-full flex bg-background relative" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Persistent Sidebar (dimmed behind modal) -->
+    <aside class="w-[220px] shrink-0 min-h-[1024px] bg-surface border-r border-outline flex flex-col justify-between opacity-50" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div>
+        <div class="px-gutter-lg pt-gutter-xl pb-gutter-lg flex items-center gap-gutter-md">
+          <div class="w-8 h-8 rounded bg-primary border border-primary-glow/60 flex items-center justify-center">
+            <svg class="w-4 h-4 text-on-primary" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z"></path>
+              <path d="M12 12L20 7.5M12 12V21M12 12L4 7.5"></path>
+            </svg>
+          </div>
+          <span class="font-headline text-headline-md tracking-wider text-on-surface" data-design-text-token="headline-md">MESH</span>
+        </div>
+        <nav aria-label="Menu principal" class="px-gutter-md flex flex-col gap-1 mt-2">
+          <a href="../explorar/Explorar.html" class="flex items-center gap-gutter-md px-gutter-md py-2.5 rounded text-on-surface-variant">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">explore</span>
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">Explorar</span>
+          </a>
+          <a href="../biblioteca/Biblioteca.html" class="flex items-center gap-gutter-md px-gutter-md py-2.5 rounded bg-primary/20 text-on-surface border border-primary-glow/40">
+            <span class="material-symbols-outlined text-[20px] text-secondary-soft" aria-hidden="true">sports_esports</span>
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">Biblioteca</span>
+          </a>
+          <a href="../downloads/Downloads.html" class="flex items-center justify-between px-gutter-md py-2.5 rounded text-on-surface-variant">
+            <div class="flex items-center gap-gutter-md">
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">downloading</span>
+              <span class="font-label text-label-lg" data-design-text-token="label-lg">Downloads</span>
+            </div>
+            <span class="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-primary text-on-primary font-mono text-mono-sm tabular-nums">3</span>
+          </a>
+          <a href="../fontes/Fontes.html" class="flex items-center gap-gutter-md px-gutter-md py-2.5 rounded text-on-surface-variant">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">hub</span>
+            <span class="font-label text-label-lg" data-design-text-token="label-lg">Fontes</span>
+          </a>
+        </nav>
+      </div>
+      <div class="p-gutter-md border-t border-outline flex flex-col gap-gutter-md">
+        <div class="px-gutter-sm py-2 rounded bg-surface-variant border border-outline flex items-center gap-gutter-sm">
+          <span class="w-2 h-2 rounded-full bg-success shrink-0" aria-hidden="true"></span>
+          <span class="font-body text-body-sm text-on-surface-variant truncate">Servidor Conectado • Cloud Sync</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Background Content (Dimmed) -->
+    <div class="flex-1 min-w-0 flex flex-col min-h-[1024px] opacity-40 pointer-events-none" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <header class="h-16 shrink-0 bg-background border-b border-outline px-gutter-2xl flex items-center justify-between">
+        <span class="font-label text-label-sm text-on-surface-variant uppercase">Minha Biblioteca</span>
+        <span class="font-mono text-mono-md text-secondary-soft">↓ 24.8 MB/s</span>
+      </header>
+      <main class="flex-1 p-gutter-2xl">
+        <h1 class="font-headline text-headline-lg text-on-background">Jogos Instalados</h1>
+      </main>
+    </div>
+
+    <!-- Modal Overlay Backdrop -->
+    <div class="fixed inset-0 z-50 bg-background/75 backdrop-blur-md flex items-center justify-center p-gutter-2xl">
+      <!-- Cloud Saves History Modal -->
+      <dialog open data-component-id="modal-standard" data-component-type="modal" data-component-variant="standard" aria-labelledby="cloud-saves-title" class="relative m-0 w-full max-w-3xl rounded-md bg-surface-variant border border-outline text-on-surface p-0 shadow-2xl overflow-hidden">
+        <header class="flex items-start justify-between p-gutter-2xl border-b border-outline bg-surface/60">
+          <div>
+            <div class="flex items-center gap-gutter-sm">
+              <span class="material-symbols-outlined text-[22px] text-secondary-soft" aria-hidden="true">cloud_sync</span>
+              <h2 id="cloud-saves-title" class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Histórico de Cloud Saves — Cyber Odyssey 2099</h2>
+            </div>
+            <p class="font-body text-body-sm text-on-surface-variant mt-1" data-design-text-token="body-sm">Última sincronização: Hoje, 19:42 • Oracle Cloud Object Storage</p>
+          </div>
+          <a href="../biblioteca/Biblioteca.html" aria-label="Fechar modal" class="inline-flex items-center justify-center w-8 h-8 rounded bg-surface hover:bg-surface-elevated text-on-surface-variant hover:text-on-surface border border-outline transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px]">close</span>
+          </a>
+        </header>
+
+        <div class="p-gutter-2xl flex flex-col gap-gutter-xl">
+          <!-- Detected Windows Save Path -->
+          <div class="rounded bg-surface border border-outline p-gutter-md flex items-center justify-between gap-gutter-md">
+            <div class="min-w-0">
+              <span class="block font-label text-label-sm text-on-surface-variant uppercase tracking-wider" data-design-text-token="label-sm">Pasta de Save Detectada (Windows)</span>
+              <code class="block font-mono text-mono-md text-secondary-soft truncate mt-1" data-design-text-token="mono-md">%APPDATA%\Kestrel\CyberOdyssey2099\Saves</code>
+            </div>
+            <span class="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-sm bg-success/15 text-success border border-success/25 font-label text-label-sm" data-design-text-token="label-sm">
+              <span class="w-1.5 h-1.5 rounded-full bg-success" aria-hidden="true"></span>
+              Monitoramento Ativo
+            </span>
+          </div>
+
+          <!-- 5 Versions Table -->
+          <div data-component-id="table-standard" data-component-type="table" data-component-variant="standard" class="w-full overflow-hidden rounded-md border border-outline bg-surface">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="border-b border-outline bg-surface-variant/70">
+                  <th scope="col" class="px-gutter-lg py-3 font-label text-label-sm text-on-surface-variant uppercase tracking-wider" data-design-text-token="label-sm">Data / Hora</th>
+                  <th scope="col" class="px-gutter-lg py-3 font-label text-label-sm text-on-surface-variant uppercase tracking-wider" data-design-text-token="label-sm">Tamanho</th>
+                  <th scope="col" class="px-gutter-lg py-3 font-label text-label-sm text-on-surface-variant uppercase tracking-wider" data-design-text-token="label-sm">Hash SHA-256</th>
+                  <th scope="col" class="px-gutter-lg py-3 text-right font-label text-label-sm text-on-surface-variant uppercase tracking-wider" data-design-text-token="label-sm">Ação</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-outline-subtle">
+                <tr class="hover:bg-surface-variant/40 transition-colors duration-state-change">
+                  <td class="px-gutter-lg py-3 font-mono text-mono-md text-on-surface tabular-nums" data-design-text-token="mono-md">08/12/2026 19:42</td>
+                  <td class="px-gutter-lg py-3 font-mono text-mono-md text-on-surface-variant tabular-nums" data-design-text-token="mono-md">14.8 MB</td>
+                  <td class="px-gutter-lg py-3 font-mono text-mono-sm text-secondary-soft" data-design-text-token="mono-sm">a8f9c2...7e14</td>
+                  <td class="px-gutter-lg py-3 text-right">
+                    <button type="button" class="px-3 py-1.5 rounded bg-primary hover:bg-primary-hover text-on-primary border border-primary-glow/40 font-label text-label-sm transition-colors duration-state-change">Restaurar Versão</button>
+                  </td>
+                </tr>
+                <tr class="hover:bg-surface-variant/40 transition-colors duration-state-change">
+                  <td class="px-gutter-lg py-3 font-mono text-mono-md text-on-surface tabular-nums" data-design-text-token="mono-md">08/12/2026 17:15</td>
+                  <td class="px-gutter-lg py-3 font-mono text-mono-md text-on-surface-variant tabular-nums" data-design-text-token="mono-md">14.6 MB</td>
+                  <td class="px-gutter-lg py-3 font-mono text-mono-sm text-secondary-soft" data-design-text-token="mono-sm">3d14b0...91a2</td>
+                  <td class="px-gutter-lg py-3 text-right">
+                    <button type="button" class="px-3 py-1.5 rounded bg-surface-elevated hover:bg-primary text-on-surface border border-outline hover:border-primary-glow font-label text-label-sm transition-colors duration-state-change">Restaurar Versão</button>
+                  </td>
+                </tr>
+                <tr class="hover:bg-surface-variant/40 transition-colors duration-state-change">
+                  <td class="px-gutter-lg py-3 font-mono text-mono-md text-on-surface tabular-nums" data-design-text-token="mono-md">07/12/2026 22:08</td>
+                  <td class="px-gutter-lg py-3 font-mono text-mono-md text-on-surface-variant tabular-nums" data-design-text-token="mono-md">14.1 MB</td>
+                  <td class="px-gutter-lg py-3 font-mono text-mono-sm text-secondary-soft" data-design-text-token="mono-sm">9c44e1...5f80</td>
+                  <td class="px-gutter-lg py-3 text-right">
+                    <button type="button" class="px-3 py-1.5 rounded bg-surface-elevated hover:bg-primary text-on-surface border border-outline hover:border-primary-glow font-label text-label-sm transition-colors duration-state-change">Restaurar Versão</button>
+                  </td>
+                </tr>
+                <tr class="hover:bg-surface-variant/40 transition-colors duration-state-change">
+                  <td class="px-gutter-lg py-3 font-mono text-mono-md text-on-surface tabular-nums" data-design-text-token="mono-md">06/12/2026 20:51</td>
+                  <td class="px-gutter-lg py-3 font-mono text-mono-md text-on-surface-variant tabular-nums" data-design-text-token="mono-md">13.5 MB</td>
+                  <td class="px-gutter-lg py-3 font-mono text-mono-sm text-secondary-soft" data-design-text-token="mono-sm">7b20f8...2c19</td>
+                  <td class="px-gutter-lg py-3 text-right">
+                    <button type="button" class="px-3 py-1.5 rounded bg-surface-elevated hover:bg-primary text-on-surface border border-outline hover:border-primary-glow font-label text-label-sm transition-colors duration-state-change">Restaurar Versão</button>
+                  </td>
+                </tr>
+                <tr class="hover:bg-surface-variant/40 transition-colors duration-state-change">
+                  <td class="px-gutter-lg py-3 font-mono text-mono-md text-on-surface tabular-nums" data-design-text-token="mono-md">05/12/2026 18:30</td>
+                  <td class="px-gutter-lg py-3 font-mono text-mono-md text-on-surface-variant tabular-nums" data-design-text-token="mono-md">12.9 MB</td>
+                  <td class="px-gutter-lg py-3 font-mono text-mono-sm text-secondary-soft" data-design-text-token="mono-sm">e512a9...0b44</td>
+                  <td class="px-gutter-lg py-3 text-right">
+                    <button type="button" class="px-3 py-1.5 rounded bg-surface-elevated hover:bg-primary text-on-surface border border-outline hover:border-primary-glow font-label text-label-sm transition-colors duration-state-change">Restaurar Versão</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <footer class="flex items-center justify-end gap-gutter-md px-gutter-2xl py-gutter-lg border-t border-outline bg-surface/60">
+          <a href="../biblioteca/Biblioteca.html" class="px-gutter-lg py-2 rounded bg-surface-elevated hover:bg-surface text-on-surface border border-outline font-label text-label-lg transition-colors duration-state-change">Fechar</a>
+          <button type="button" class="px-gutter-lg py-2 rounded bg-primary hover:bg-primary-hover text-on-primary border border-primary-glow/40 font-label text-label-lg transition-colors duration-state-change">Fazer Backup Agora</button>
+        </footer>
+      </dialog>
+    </div>
+  </div>
+
+
+</body></html>

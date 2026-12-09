@@ -1,0 +1,84 @@
+/** Formata bytes como telemetria mono (ex.: "64.2 GB", "512 KB"). */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"] as const;
+  const exp = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const value = bytes / 1024 ** exp;
+  return `${value.toFixed(exp === 0 ? 0 : 1)} ${units[exp]}`;
+}
+
+/** Velocidade instantânea em B/s → "32.4 MB/s". */
+export function formatSpeed(bps: number): string {
+  return `${formatBytes(bps)}/s`;
+}
+
+/** ETA em segundos → "14m 22s" / "2h 05m" / "—" quando desconhecido. */
+export function formatETA(seconds: number): string {
+  if (seconds < 0) return "—";
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const minutes = Math.floor(seconds / 60);
+  const secs = Math.round(seconds % 60);
+  if (minutes < 60) return `${minutes}m ${String(secs).padStart(2, "0")}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/** Minutos jogados → "48.5h jogadas" (ou "45min jogadas"). */
+export function formatPlaytime(minutes: number): string {
+  if (minutes < 60) return `${minutes}min jogadas`;
+  return `${(minutes / 60).toFixed(1)}h jogadas`;
+}
+
+/** ISO 8601 → "08/12/2026 19:42" (pt-BR). */
+export function formatDateTime(iso: string | undefined): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/** Data curta → "05/12/2026". */
+export function formatDate(iso: string | undefined): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleDateString("pt-BR");
+}
+
+/** Hash SHA-256 longo → forma curta dos mocks ("a8f9c2...7e14"). */
+export function shortHash(hash: string): string {
+  if (hash.length <= 14) return hash;
+  return `${hash.slice(0, 6)}...${hash.slice(-4)}`;
+}
+
+/** Parse tolerante de campos JSON do backend (`genres_json`, `uris_json`). */
+export function parseStringArray(json: string | undefined): string[] {
+  if (!json) return [];
+  try {
+    const value: unknown = JSON.parse(json);
+    if (!Array.isArray(value)) return [];
+    return value.filter((item): item is string => typeof item === "string");
+  } catch {
+    return [];
+  }
+}
+
+/** Primeiro magnet válido de um `uris_json`. */
+export function firstMagnet(urisJson: string): string | null {
+  const found = parseStringArray(urisJson).find((uri) =>
+    uri.toLowerCase().startsWith("magnet:?"),
+  );
+  return found ?? null;
+}
+
+/** Erros do backend podem vir como string ou Error — normaliza para string. */
+export function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}

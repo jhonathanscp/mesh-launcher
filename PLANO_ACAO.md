@@ -116,7 +116,7 @@ mesh-launcher/
 └── frontend/
     ├── index.html
     ├── package.json
-    ├── tailwind.config.js
+    ├── src/index.css               # Tailwind v4 CSS-first (@theme com os tokens Mesh)
     └── src/
         ├── features/
         │   ├── explore/            # Catálogo unificado + modal/página de detalhes e repacks
@@ -208,9 +208,9 @@ Todas as tabelas abaixo são criadas na migration inicial `internal/database/mig
 ### Etapa 0: Fundação Wails v2, Config Local, SQLite FTS5 e `serverclient`
 *Objetivo: Criar a base arquitetural completa, o banco SQLite puro em Go e o cliente HTTP do servidor.*
 
-- [ ] Inicializar módulo Go `github.com/jhonathanscp/mesh-launcher` (Go 1.23+) e estrutura Wails v2 (`wails.json`, `main.go`, `app.go`).
-- [ ] Configurar `frontend/` com Vite + React 19 + TypeScript estrito (`"strict": true`) + Tailwind CSS aplicando o Design System oficial Mesh (`#09090F`, `#11111A`, `#181824`, `#5B21B6`, `#7C3AED`, fontes `Plus Jakarta Sans` e `JetBrains Mono`) e scripts `dev`, `build`, `lint`, `typecheck`.
-- [ ] Implementar `internal/config` salvando de forma atômica (arquivo temporário + `os.Rename`) em `os.UserConfigDir()/mesh/config.json`:
+- [x] Inicializar módulo Go `github.com/jhonathanscp/mesh-launcher` (Go 1.23+) e estrutura Wails v2 (`wails.json`, `main.go`, `app.go`).
+- [x] Configurar `frontend/` com Vite + React 19 + TypeScript estrito (`"strict": true`) + Tailwind CSS aplicando o Design System oficial Mesh (`#09090F`, `#11111A`, `#181824`, `#5B21B6`, `#7C3AED`, fontes `Plus Jakarta Sans` e `JetBrains Mono`) e scripts `dev`, `build`, `lint`, `typecheck`.
+- [x] Implementar `internal/config` salvando de forma atômica (arquivo temporário + `os.Rename`) em `os.UserConfigDir()/mesh/config.json`:
   - `server_url` (padrão `"https://mesh.dinolabz.duckdns.org"`)
   - `default_download_dir` (padrão `~/Games/Mesh` ou `%USERPROFILE%\Games\Mesh`)
   - `max_connections_per_torrent` (padrão `60`)
@@ -218,21 +218,23 @@ Todas as tabelas abaixo são criadas na migration inicial `internal/database/mig
   - `seed_after_complete` (padrão `false` — para economizar banda após concluir)
   - `unload_ui_on_tray` (padrão `true`)
   - `access_token` e `refresh_token`
-- [ ] Implementar `internal/database` com `modernc.org/sqlite` (zero CGO), WAL mode, executor de migrations embutidas (`embed.FS`) e repositórios iniciais.
-- [ ] Implementar `internal/serverclient` cobrindo todas as rotas de `docs/API_CONTRACT.md`:
+- [x] Implementar `internal/database` com `modernc.org/sqlite` (zero CGO), WAL mode, executor de migrations embutidas (`embed.FS`) e repositórios iniciais.
+- [x] Implementar `internal/serverclient` cobrindo todas as rotas de `docs/API_CONTRACT.md`:
   - `Health`, `GetLatestRelease`
   - `Register`, `Login`, `RefreshToken` (interceptor automático em `401` protegido por `sync.Mutex` salvando novos tokens no `config`), `GetMe`
   - `ResolveTitles` (validando lote máximo de 50 títulos antes da requisição), `SearchGames`, `GetGameDetails`
   - `GetLibrary`, `UpsertLibraryGame`
   - `GetSavesOverview`, `GetGameSnapshots`, `UploadSaveZip`, `DownloadSnapshotZip`, `DeleteSnapshot`
-- [ ] Escrever testes unitários para `config`, `database` (migrations + FTS5) e `serverclient` (`httptest.NewServer` com auto-refresh e erro offline).
+- [x] Escrever testes unitários para `config`, `database` (migrations + FTS5) e `serverclient` (`httptest.NewServer` com auto-refresh e erro offline).
+
+> **Nota da Etapa 0 (2026-12-09):** toolchain local Go 1.27.4 + Wails v2.17.2 + gcc 16.2.0 (WinLibs POSIX UCRT). DoD completo verde: `go vet ./...`, `GOOS=windows GOARCH=amd64 go vet ./...` e `go test -race ./...` (com `CGO_ENABLED=1` e o `mingw64/bin` do WinLibs no PATH). Tailwind v4 CSS-first (`@theme` em `frontend/src/index.css`); `main.go` mínimo (frameless/systray/`about:blank` ficam para a Etapa 3); `serverclient` inclui `ChangePassword`.
 
 ---
 
 ### Etapa 1: Parser de Fontes Hydra, Sanitizador de Títulos & Sincronizador
 *Objetivo: Baixar fontes JSON localmente, limpar nomes de repacks e agrupar múltiplas opções sob o mesmo `steam_app_id`.*
 
-- [ ] Implementar `internal/sources/parser.go`:
+- [x] Implementar `internal/sources/parser.go`:
   - Suportar o esquema JSON padrão Hydra:
     ```json
     {
@@ -248,49 +250,49 @@ Todas as tabelas abaixo são criadas na migration inicial `internal/database/mig
     }
     ```
   - Filtrar e validar URIs que começam com `magnet:?` (ignorando entradas sem magnet válido).
-- [ ] Implementar `internal/sources/sanitizer.go`:
+- [x] Implementar `internal/sources/sanitizer.go`:
   - Pipeline determinístico para extrair o título base do jogo a partir de nomes sujos de releases:
     1. Remover blocos entre colchetes `[...]` e parênteses `(...)` (ex.: `[FitGirl Repack]`, `[DODI Repack]`, `(v1.04 + DLCs)`).
     2. Remover sufixos após separadores comuns de repack (` - FitGirl`, ` - DODI`, ` - ElAmigos`, ` - KaOs`, ` - Empress`, ` - Rune`, ` - Goldberg`, ` - InsaneRamZes`, ` - Portable`).
     3. Remover tokens de versão/build (`v1.0.4`, `Build 12345`, `Update 3`, `Repack`, `MULTi12`, `MULTi14`, `x64`, `x86`, `GOG`, `Steam Rip`, `GOTY Edition` quando acompanhado de tags de repack).
     4. Normalizar espaços, pontuação e caixa (`strings.ToLower`, alinhado ao `NormalizeTitle` do `mesh-server`).
-- [ ] Implementar `internal/sources/syncer.go`:
+- [x] Implementar `internal/sources/syncer.go`:
   - Baixar o JSON da URL da fonte com timeout HTTP (`30s`) e limite de tamanho (`50 MB`).
   - Persistir os `source_items` no SQLite dentro de uma única transação (atualizando `items_count` e `last_synced_at`).
   - Identificar todos os `normalized_title` ainda sem `steam_app_id` vinculado, consultar `catalog_cache` local e dividir os pendentes em lotes de até **50 títulos** para chamar `serverclient.ResolveTitles`.
   - Salvar os metadados retornados em `catalog_cache` e atualizar `steam_app_id` em `source_items`.
-- [ ] Escrever bateria de testes unitários no `sanitizer.go` com pelo menos 30 casos reais de repacks (incluindo jogos com números no nome como `Cyberpunk 2077`, `Resident Evil 4`, `Nier Automata`, ` Witcher 3`).
+- [x] Escrever bateria de testes unitários no `sanitizer.go` com pelo menos 30 casos reais de repacks (incluindo jogos com números no nome como `Cyberpunk 2077`, `Resident Evil 4`, `Nier Automata`, ` Witcher 3`).
 
 ---
 
 ### Etapa 2: Motor BitTorrent & Abstração de Downloads
 *Objetivo: Implementar downloads BitTorrent leves, persistentes e com telemetria em tempo real para a UI.*
 
-- [ ] Definir `DownloadProvider` e `EventEmitter` em `internal/downloader/provider.go`:
+- [x] Definir `DownloadProvider` e `EventEmitter` em `internal/downloader/provider.go`:
   - Métodos: `Start(ctx)`, `AddMagnet(ctx, req AddDownloadRequest)`, `Pause(ctx, infohash)`, `Resume(ctx, infohash)`, `Remove(ctx, infohash, deleteFiles bool)`, `List(ctx)`, `ApplyLimits(downloadKBps, uploadKBps, maxConns int)`, `Close()`.
   - Estrutura de telemetria (`DownloadProgress`): `infohash`, `steam_app_id`, `title`, `status`, `progress_percent`, `downloaded_bytes`, `total_bytes`, `download_speed_bps`, `upload_speed_bps`, `peers_connected`, `eta_seconds`.
-- [ ] Implementar `TorrentProvider` em `internal/downloader/torrent.go` usando `github.com/anacrolix/torrent`:
+- [x] Implementar `TorrentProvider` em `internal/downloader/torrent.go` usando `github.com/anacrolix/torrent`:
   - Ao iniciar (`Start`), ler todos os registros da tabela `downloads` no SQLite e restaurar torrents em andamento (iniciando downloads ativos e mantendo `paused` sem baixar dados).
   - Calcular velocidade instantânea (média móvel de 3s para evitar oscilação brusca na UI) e tempo estimado (`ETA`).
   - Emitir evento `downloads:progress` a cada `1s` via `EventEmitter` enquanto houver downloads ativos.
   - Ao atingir `100%`, atualizar status para `completed` (ou `seeding` se `seed_after_complete` estiver ativo) e emitir evento `downloads:completed`.
-- [ ] Criar `internal/downloader/http_stub.go` implementando a interface `DownloadProvider` como stub estruturado para futuros downloads diretos HTTP (v2).
-- [ ] Escrever testes unitários validando parsing de `magnet:`/`infohash`, transição de estados (`downloading` -> `paused` -> `resumed` -> `removed`) e cálculo de ETA/velocidade.
+- [x] Criar `internal/downloader/http_stub.go` implementando a interface `DownloadProvider` como stub estruturado para futuros downloads diretos HTTP (v2).
+- [x] Escrever testes unitários validando parsing de `magnet:`/`infohash`, transição de estados (`downloading` -> `paused` -> `resumed` -> `removed`) e cálculo de ETA/velocidade.
 
 ---
 
 ### Etapa 3: System Tray, Economia de RAM & Shell UI Base
 *Objetivo: Configurar janela frameless, bandeja do sistema nativa e layout principal do aplicativo.*
 
-- [ ] Configurar `main.go` com opções do Wails v2:
+- [x] Configurar `main.go` com opções do Wails v2:
   - `Frameless: true` (com barra de título customizada no React suportando arrastar janela `data-wails-drag`, minimizar, maximizar e fechar).
   - `HideWindowOnClose: true` para interceptar o clique no `X` e esconder a janela em vez de matar o processo.
-- [ ] Integrar `fyne.io/systray` usando `systray.Register(onReady, onExit)` (compatível com o loop principal do Wails):
+- [x] Integrar `fyne.io/systray` usando `systray.Register(onReady, onExit)` (compatível com o loop principal do Wails):
   - Itens do menu: **Abrir Mesh**, **Pausar Todos os Downloads**, **Retomar Downloads** e **Sair** (encerramento limpo fechando torrents e banco SQLite).
-- [ ] Implementar mecanismo de economia de RAM ao esconder para a bandeja:
+- [x] Implementar mecanismo de economia de RAM ao esconder para a bandeja:
   - Quando `unload_ui_on_tray == true` e a janela for ocultada, salvar a rota atual do React e navegar a WebView para `about:blank` (liberando memória do processo WebView2/WebKit).
   - Ao clicar em **Abrir Mesh** na bandeja, restaurar a janela e recarregar a aplicação na rota salva.
-- [ ] Construir o Shell UI em `frontend/src/`:
+- [x] Construir o Shell UI em `frontend/src/`:
   - Barra de título customizada (`36px`) com logo geométrico **MESH**, indicador discreto de status do `mesh-server` (online/offline) e controles de janela.
   - Sidebar esquerda (`220px`) com navegação: **Explorar**, **Biblioteca**, **Downloads** (com badge de downloads ativos), **Fontes** e **Configurações**.
 
@@ -299,21 +301,21 @@ Todas as tabelas abaixo são criadas na migration inicial `internal/database/mig
 ### Etapa 4: Telas Completas do Frontend (`frontend/src/features/`)
 *Objetivo: Implementar todas as interfaces de usuário conectadas aos bindings Go do `app.go`.*
 
-- [ ] **Explorar (`features/explore`):**
+- [x] **Explorar (`features/explore`):**
   - Barra de busca instantânea conectada ao SQLite FTS5 (`SearchLocalCatalog`), filtro por gênero e alternância entre *Catálogo Disponível nas Minhas Fontes* e *Catálogo Geral do Servidor*.
   - Grid de cards com capa vertical `600x900`, título, ano, gêneros e badge indicando quantas opções de repack estão disponíveis nas fontes locais.
   - **Drawer / Página de Detalhes do Jogo:** Banner `library_hero`, screenshots, sinopse, desenvolvedor, caminhos de save suportados e lista agrupada de todos os repacks encontrados nas fontes do usuário (mostrando fonte de origem, nome do release, tamanho, data e botão **Baixar via Torrent**).
-- [ ] **Fontes (`features/sources`):**
+- [x] **Fontes (`features/sources`):**
   - Formulário para adicionar nova URL JSON Hydra (com botão rápido para colar URL).
   - Lista de fontes cadastradas com switch ativo/inativo, contador de jogos indexados, data da última sincronização, botão **Sincronizar Agora** (com feedback de progresso) e botão **Remover**.
-- [ ] **Downloads (`features/downloads`):**
+- [x] **Downloads (`features/downloads`):**
   - Painel superior com velocidade total de download/upload em `JetBrains Mono` e botões globais (*Pausar Todos* / *Retomar Todos*).
   - Lista de torrents com barra de progresso roxa (`#7C3AED`), tamanho baixado/total, velocidade, peers conectados, ETA e ações (*Pausar/Retomar*, *Abrir Pasta*, *Remover* com opção de apagar arquivos).
-- [ ] **Biblioteca (`features/library`):**
+- [x] **Biblioteca (`features/library`):**
   - Grid/lista dos jogos instalados localmente com tempo total jogado (`JetBrains Mono`), status do último Cloud Save e botão principal **Jogar** (que muda para **Em Execução** enquanto o jogo estiver aberto).
   - Modal **Adicionar / Vincular Jogo Local**: permite selecionar um `.exe` no computador e associá-lo a um `steam_app_id` do catálogo (para jogos já instalados antes do Mesh ou baixados externamente).
   - Drawer de **Cloud Saves do Jogo**: exibe pasta de save detectada (com botão para personalizar pasta), histórico das últimas 5 versões na nuvem (`GET /api/v1/saves/{appId}`) e botões **Fazer Backup Agora** e **Restaurar Versão**.
-- [ ] **Configurações (`features/settings`):**
+- [x] **Configurações (`features/settings`):**
   - **Conta Mesh:** Login / Criar Conta diretamente no launcher (`POST /api/v1/auth/login` / `register`), exibindo usuário conectado, cota de saves usada e botão *Desconectar*.
   - **Servidor:** Campo editável de URL do servidor (padrão `https://mesh.dinolabz.duckdns.org`) com botão *Testar Conexão* (`GET /health`).
   - **Downloads & Rede:** Seletor nativo de pasta padrão (`runtime.OpenDirectoryDialog`), limite de velocidade download/upload (`KB/s`), máximo de conexões por torrent e toggle *Semear após concluir*.

@@ -1,0 +1,460 @@
+package serverclient_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jhonathanscp/mesh-launcher/internal/serverclient"
+)
+
+type fakeTokenStore struct {
+	mu      sync.Mutex
+	access  string
+	refresh string
+	saves   int
+}
+
+func (f *fakeTokenStore) AccessToken() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.access
+}
+
+func (f *fakeTokenStore) RefreshToken() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.refresh
+}
+
+func (f *fakeTokenStore) SetTokens(accessToken, refreshToken string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.access, f.refresh = accessToken, refreshToken
+	f.saves++
+	return nil
+}
+
+func writeJSON(t *testing.T, w http.ResponseWriter, status int, v any) {
+	t.Helper()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `{"error":{"code":%q,"message":%q}}`, code, message)
+}
+
+func TestHealthAndLoginPersistsTokens(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, 200, map[string]string{
+			"status": "ok", "database": "connected", "timestamp": "2026-12-09T04:30:00Z",
+		})
+	})
+	mux.HandleFunc("POST /api/v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["login"] != "jogador@exemplo.com" || body["password"] != "SenhaForte123!" {
+			writeErr(w, 400, "BAD_REQUEST", "credenciais inesperadas")
+			return
+		}
+		writeJSON(t, w, 200, map[string]any{
+			"access_token": "access-1", "refresh_token": "refresh-1", "expires_in": 3600,
+			"user": map[string]any{
+				"id": "550e8400-e29b-41d4-a716-446655440000", "username": "jogador",
+				"email": "jogador@exemplo.com", "created_at": "2026-12-09T04:30:00Z",
+			},
+		})
+	})
+	mux.HandleFunc("GET /api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer access-1" {
+			writeErr(w, 401, "UNAUTHORIZED", "token inválido")
+			return
+		}
+		writeJSON(t, w, 200, map[string]any{
+			"id": "550e8400-e29b-41d4-a716-446655440000", "username": "jogador",
+			"email": "jogador@exemplo.com", "created_at": "2026-12-09T04:30:00Z",
+		})
+	})
+
+	store := &fakeTokenStore{}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, store)
+	ctx := context.Background()
+
+	health, err := client.Health(ctx)
+	if err != nil || health.Status != "ok" || health.Database != "connected" {
+		t.Fatalf("Health: %+v err=%v", health, err)
+	}
+
+	auth, err := client.Login(ctx, "jogador@exemplo.com", "SenhaForte123!")
+	if err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if auth.AccessToken != "access-1" || auth.User == nil || auth.User.Username != "jogador" {
+		t.Fatalf("Login auth: %+v", auth)
+	}
+	if store.AccessToken() != "access-1" || store.RefreshToken() != "refresh-1" {
+		t.Fatalf("tokens não persistidos no store: %q/%q", store.AccessToken(), store.RefreshToken())
+	}
+
+	me, err := client.GetMe(ctx)
+	if err != nil || me.Email != "jogador@exemplo.com" {
+		t.Fatalf("GetMe: %+v err=%v", me, err)
+	}
+}
+
+func TestAutoRefreshOn401(t *testing.T) {
+	var refreshCalls atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/auth/refresh", func(w http.ResponseWriter, r *http.Request) {
+		refreshCalls.Add(1)
+		var body struct {
+			RefreshToken string `json:"refresh_token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.RefreshToken != "valid-refresh" {
+			writeErr(w, 401, "UNAUTHORIZED", "refresh inválido")
+			return
+		}
+		writeJSON(t, w, 200, map[string]any{
+			"access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 3600,
+			"user": map[string]any{"id": "u1", "username": "jogador", "email": "j@e.com", "created_at": "2026-12-09T04:30:00Z"},
+		})
+	})
+	mux.HandleFunc("GET /api/v1/library", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer new-access" {
+			writeErr(w, 401, "UNAUTHORIZED", "access expirado")
+			return
+		}
+		writeJSON(t, w, 200, map[string]any{
+			"total_games": 1, "total_playtime_minutes": 2910,
+			"items": []map[string]any{{
+				"steam_app_id": 1091500, "title": "Cyberpunk 2077",
+				"cover_url": "https://example.invalid/c.jpg", "playtime_minutes": 2910,
+				"last_played_at": "2026-12-08T23:45:00Z", "snapshots_count": 3,
+				"last_backup_at": "2026-12-08T23:45:12Z",
+			}},
+		})
+	})
+
+	store := &fakeTokenStore{access: "expired-access", refresh: "valid-refresh"}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, store)
+
+	lib, err := client.GetLibrary(context.Background())
+	if err != nil {
+		t.Fatalf("GetLibrary com auto-refresh: %v", err)
+	}
+	if len(lib.Items) != 1 || lib.Items[0].SteamAppID != 1091500 {
+		t.Fatalf("library inesperada: %+v", lib)
+	}
+	if refreshCalls.Load() != 1 {
+		t.Errorf("refresh chamado %d vezes, want 1", refreshCalls.Load())
+	}
+	if store.AccessToken() != "new-access" || store.RefreshToken() != "new-refresh" {
+		t.Errorf("tokens após refresh: %q/%q", store.AccessToken(), store.RefreshToken())
+	}
+}
+
+func TestAutoRefreshConcurrentCallsRefreshOnce(t *testing.T) {
+	var refreshCalls atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/auth/refresh", func(w http.ResponseWriter, r *http.Request) {
+		refreshCalls.Add(1)
+		time.Sleep(20 * time.Millisecond) // janela para concorrência
+		writeJSON(t, w, 200, map[string]any{
+			"access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 3600,
+		})
+	})
+	mux.HandleFunc("GET /api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer new-access" {
+			writeErr(w, 401, "UNAUTHORIZED", "access expirado")
+			return
+		}
+		writeJSON(t, w, 200, map[string]any{
+			"id": "u1", "username": "jogador", "email": "j@e.com",
+			"created_at": "2026-12-09T04:30:00Z",
+		})
+	})
+
+	store := &fakeTokenStore{access: "expired-access", refresh: "valid-refresh"}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, store)
+
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := client.GetMe(context.Background())
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("GetMe concorrente: %v", err)
+		}
+	}
+	if refreshCalls.Load() != 1 {
+		t.Errorf("refresh concorrente chamado %d vezes, want exatamente 1", refreshCalls.Load())
+	}
+}
+
+func TestApiErrorParsing(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/games/{appId}", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, 404, "NOT_FOUND", "Jogo não encontrado.")
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, nil)
+
+	_, err := client.GetGameDetails(context.Background(), 999999999)
+	var apiErr *serverclient.ApiError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("err = %T %v, want *ApiError", err, err)
+	}
+	if apiErr.StatusCode != 404 || apiErr.Code != "NOT_FOUND" || apiErr.Message != "Jogo não encontrado." {
+		t.Errorf("ApiError = %+v", apiErr)
+	}
+}
+
+func TestResolveTitlesValidatesBatchBeforeRequest(t *testing.T) {
+	var hits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/catalog/resolve", func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		writeJSON(t, w, 200, map[string]any{"resolved": map[string]any{}, "unresolved": []string{}})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, nil)
+	ctx := context.Background()
+
+	titles := make([]string, 51)
+	for i := range titles {
+		titles[i] = fmt.Sprintf("jogo %d", i)
+	}
+	if _, err := client.ResolveTitles(ctx, titles); !errors.Is(err, serverclient.ErrInvalidBatchSize) {
+		t.Errorf("51 títulos: err=%v, want ErrInvalidBatchSize", err)
+	}
+	if _, err := client.ResolveTitles(ctx, nil); !errors.Is(err, serverclient.ErrInvalidBatchSize) {
+		t.Errorf("0 títulos: err=%v, want ErrInvalidBatchSize", err)
+	}
+	if hits.Load() != 0 {
+		t.Errorf("servidor foi chamado %d vezes para lote inválido, want 0", hits.Load())
+	}
+
+	// Lote válido (sanitizado) segue para a API.
+	mux2 := http.NewServeMux()
+	mux2.HandleFunc("POST /api/v1/catalog/resolve", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Titles []string `json:"titles"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if len(body.Titles) != 2 || body.Titles[0] != "cyberpunk 2077" {
+			writeErr(w, 400, "BAD_REQUEST", "payload inesperado")
+			return
+		}
+		writeJSON(t, w, 200, map[string]any{
+			"resolved": map[string]any{
+				"cyberpunk 2077": map[string]any{
+					"steam_app_id": 1091500, "title": "Cyberpunk 2077", "slug": "cyberpunk-2077",
+					"cover_url": "c.jpg", "banner_url": "b.jpg", "genres": []string{"RPG"},
+					"release_year": 2020, "save_paths_win": []string{`%USERPROFILE%\Saved Games\CDPR`},
+					"save_paths_linux": []string{"~/.local/share/Saves"},
+				},
+			},
+			"unresolved": []string{"jogo inexistente xyz"},
+		})
+	})
+	srv2 := httptest.NewServer(mux2)
+	defer srv2.Close()
+	client2 := serverclient.New(srv2.URL, nil)
+	resp, err := client2.ResolveTitles(ctx, []string{"cyberpunk 2077", "jogo inexistente xyz"})
+	if err != nil {
+		t.Fatalf("ResolveTitles válido: %v", err)
+	}
+	if resp.Resolved["cyberpunk 2077"].SteamAppID != 1091500 || len(resp.Unresolved) != 1 {
+		t.Fatalf("resolve inesperado: %+v", resp)
+	}
+}
+
+func TestOfflineReturnsErrOffline(t *testing.T) {
+	srv := httptest.NewServer(http.NewServeMux())
+	url := srv.URL
+	srv.Close() // fecha antes da chamada: conexão recusada
+
+	client := serverclient.New(url, nil)
+	_, err := client.Health(context.Background())
+	if !errors.Is(err, serverclient.ErrOffline) {
+		t.Fatalf("err = %v, want ErrOffline", err)
+	}
+}
+
+func TestUpsertLibraryGameOmitsZeroLastPlayed(t *testing.T) {
+	var bodies []map[string]any
+	var mu sync.Mutex
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /api/v1/library/{appId}", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		data, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(data, &body)
+		mu.Lock()
+		bodies = append(bodies, body)
+		mu.Unlock()
+		writeJSON(t, w, 200, map[string]any{
+			"steam_app_id": 1091500, "playtime_minutes": 2945,
+			"last_played_at": "2026-12-09T01:10:00Z", "updated_at": "2026-12-09T01:10:02Z",
+		})
+	})
+	store := &fakeTokenStore{access: "tok", refresh: "ref"}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, store)
+	ctx := context.Background()
+
+	if _, err := client.UpsertLibraryGame(ctx, 1091500, 2945, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	played := time.Date(2026, 12, 9, 1, 10, 0, 0, time.UTC)
+	if _, err := client.UpsertLibraryGame(ctx, 1091500, 2945, played); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 {
+		t.Fatalf("PUTs recebidos: %d", len(bodies))
+	}
+	if _, ok := bodies[0]["last_played_at"]; ok {
+		t.Errorf("last_played_at zero deveria ser omitido: %v", bodies[0])
+	}
+	if bodies[1]["last_played_at"] != "2026-12-09T01:10:00Z" {
+		t.Errorf("last_played_at = %v, want 2026-12-09T01:10:00Z", bodies[1]["last_played_at"])
+	}
+}
+
+func TestUploadAndDownloadSaveZip(t *testing.T) {
+	zipBytes := []byte("PK\x03\x04-conteudo-zip-simulado")
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/saves/{appId}", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			writeErr(w, 400, "BAD_REQUEST", "multipart inválido: "+err.Error())
+			return
+		}
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			writeErr(w, 400, "BAD_REQUEST", "campo file ausente")
+			return
+		}
+		defer file.Close()
+		content, _ := io.ReadAll(file)
+		if string(content) != string(zipBytes) || header.Filename != "save.zip" {
+			writeErr(w, 422, "INVALID_ZIP_ARCHIVE", "conteúdo inesperado")
+			return
+		}
+		if r.FormValue("note") != "Auto-sync pós-sessão" {
+			writeErr(w, 400, "BAD_REQUEST", "note inesperada")
+			return
+		}
+		writeJSON(t, w, 201, map[string]any{
+			"deduplicated": false,
+			"snapshot": map[string]any{
+				"id":         "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+				"sha256":     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+				"size_bytes": len(zipBytes), "note": "Auto-sync pós-sessão",
+				"created_at": "2026-12-08T23:45:12Z",
+			},
+		})
+	})
+	mux.HandleFunc("GET /api/v1/saves/{appId}/{snapshotId}/download", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("X-Checksum-SHA256", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+		w.WriteHeader(200)
+		_, _ = w.Write(zipBytes)
+	})
+
+	store := &fakeTokenStore{access: "tok", refresh: "ref"}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, store)
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "save.zip")
+	if err := os.WriteFile(zipPath, zipBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	up, err := client.UploadSaveZip(ctx, 1091500, zipPath, "Auto-sync pós-sessão")
+	if err != nil {
+		t.Fatalf("UploadSaveZip: %v", err)
+	}
+	if up.Deduplicated || up.Snapshot.ID != "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d" {
+		t.Fatalf("upload inesperado: %+v", up)
+	}
+
+	dest := filepath.Join(dir, "restaurado", "save.zip")
+	if err := client.DownloadSnapshotZip(ctx, 1091500, "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", dest); err != nil {
+		t.Fatalf("DownloadSnapshotZip: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != string(zipBytes) {
+		t.Fatalf("download gravado = %q err=%v", got, err)
+	}
+	if !strings.Contains(string(got), "zip-simulado") {
+		t.Errorf("conteúdo baixado inesperado: %q", got)
+	}
+}
+
+func TestChangePasswordAndDeleteSnapshot(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("PATCH /api/v1/auth/password", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["current_password"] == "" || body["new_password"] == "" {
+			writeErr(w, 400, "BAD_REQUEST", "senhas ausentes")
+			return
+		}
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("DELETE /api/v1/saves/{appId}/{snapshotId}", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(204)
+	})
+	store := &fakeTokenStore{access: "tok", refresh: "ref"}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, store)
+	ctx := context.Background()
+
+	if err := client.ChangePassword(ctx, "SenhaForte123!", "NovaSenhaForte456!"); err != nil {
+		t.Errorf("ChangePassword: %v", err)
+	}
+	if err := client.DeleteSnapshot(ctx, 1091500, "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"); err != nil {
+		t.Errorf("DeleteSnapshot: %v", err)
+	}
+}

@@ -1,0 +1,470 @@
+/**
+ * Wrappers tipados dos bindings Wails expostos por app.go (Etapas 0–3).
+ * Quando o CLI do Wails gerar frontend/wailsjs, estes tipos permanecem
+ * compatíveis com as assinaturas geradas (window.go.main.App).
+ * Eventos usam window.runtime (EventsOn/EventsOff), sempre com cleanup.
+ */
+
+export interface MeshConfig {
+  server_url: string;
+  default_download_dir: string;
+  max_connections_per_torrent: number;
+  download_limit_kbps: number;
+  upload_limit_kbps: number;
+  seed_after_complete: boolean;
+  unload_ui_on_tray: boolean;
+  access_token: string;
+  refresh_token: string;
+}
+
+export interface ServerHealth {
+  status: string;
+  database: string;
+  timestamp: string;
+}
+
+// --- Etapa 1: fontes e catálogo ---
+export interface Source {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  items_count: number;
+  last_synced_at?: string;
+  last_error?: string;
+  created_at: string;
+}
+
+export interface SourceItem {
+  id: number;
+  source_id: string;
+  raw_title: string;
+  normalized_title: string;
+  steam_app_id?: number;
+  uris_json: string;
+  file_size: string;
+  upload_date: string;
+}
+
+export interface SyncResult {
+  source_id: string;
+  items_count: number;
+  cache_hits: number;
+  resolved: number;
+  unresolved: number;
+  resolver_calls: number;
+  synced_at: string;
+}
+
+export interface CatalogSearchResult {
+  steam_app_id?: number;
+  normalized_title: string;
+  title: string;
+  cover_url?: string;
+  banner_url?: string;
+  genres?: string[];
+  release_year?: number;
+  repack_count: number;
+  items: SourceItem[];
+}
+
+export interface CatalogGame {
+  steam_app_id: number;
+  title: string;
+  slug: string;
+  cover_url: string;
+  banner_url: string;
+  screenshots_json: string;
+  description: string;
+  developer: string;
+  release_year?: number;
+  genres_json: string;
+  save_paths_win_json: string;
+  save_paths_linux_json: string;
+  updated_at: string;
+}
+
+export interface GameDetail {
+  steam_app_id: number;
+  catalog?: CatalogGame;
+  normalized_title?: string;
+  options: SourceItem[];
+}
+
+// --- Etapa 2: downloads ---
+export interface DownloadProgress {
+  infohash: string;
+  steam_app_id?: number;
+  title: string;
+  status: string;
+  progress_percent: number;
+  downloaded_bytes: number;
+  total_bytes: number;
+  download_speed_bps: number;
+  upload_speed_bps: number;
+  peers_connected: number;
+  save_dir: string;
+  eta_seconds: number;
+}
+
+// --- Etapa 3: conta, servidor, biblioteca e cloud saves ---
+export interface User {
+  id: string;
+  username: string;
+  email: string;
+  created_at: string;
+}
+
+export interface AuthResponse {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  user?: User;
+}
+
+export interface GameSummary {
+  steam_app_id: number;
+  title: string;
+  slug: string;
+  cover_url: string;
+  genres: string[];
+  release_year?: number;
+}
+
+export interface SearchGamesResponse {
+  items: GameSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface LibraryGame {
+  steam_app_id: number;
+  title: string;
+  exe_path: string;
+  launch_args: string;
+  custom_save_path: string;
+  auto_cloud_save: boolean;
+  playtime_minutes: number;
+  last_played_at?: string;
+  last_synced_sha256: string;
+  updated_at: string;
+}
+
+export interface SaveLibraryGameRequest {
+  steam_app_id: number;
+  title: string;
+  exe_path: string;
+  launch_args: string;
+  custom_save_path: string;
+  auto_cloud_save: boolean;
+}
+
+export interface SaveSnapshot {
+  id: string;
+  sha256: string;
+  size_bytes: number;
+  note: string;
+  created_at: string;
+}
+
+export interface GameSnapshotsResponse {
+  steam_app_id: number;
+  save_paths_win: string[];
+  snapshots: SaveSnapshot[];
+}
+
+interface WailsAppBindings {
+  // Etapa 0 — configuração e saúde
+  GetConfig(): Promise<MeshConfig>;
+  SaveConfig(config: MeshConfig): Promise<void>;
+  CheckServerHealth(): Promise<ServerHealth>;
+  // Etapa 1 — fontes e catálogo
+  AddSource(name: string, url: string): Promise<Source>;
+  ListSources(): Promise<Source[]>;
+  ToggleSource(id: string, enabled: boolean): Promise<void>;
+  RemoveSource(id: string): Promise<void>;
+  SyncSource(id: string): Promise<SyncResult>;
+  SyncAllSources(): Promise<SyncResult[]>;
+  SelectJSONFile(): Promise<string>;
+  ImportLocalSource(name: string, filePath: string): Promise<Source>;
+  SearchCatalog(query: string): Promise<CatalogSearchResult[]>;
+  GetCatalogGameDetails(steamAppID: number): Promise<GameDetail>;
+  // Etapa 2 — downloads
+  StartMagnetDownload(
+    title: string,
+    magnetURI: string,
+    steamAppID?: number,
+    saveDir?: string,
+  ): Promise<string>;
+  PauseDownload(infohash: string): Promise<void>;
+  ResumeDownload(infohash: string): Promise<void>;
+  RemoveDownload(infohash: string, deleteFiles: boolean): Promise<void>;
+  ListDownloads(): Promise<DownloadProgress[]>;
+  // Etapa 3 — janela e bandeja
+  WindowMinimize(): Promise<void>;
+  WindowToggleMaximize(): Promise<void>;
+  HideToTray(): Promise<void>;
+  QuitApp(): Promise<void>;
+  SetCurrentRoute(url: string, view: string): Promise<void>;
+  // Etapa 3 — conta
+  Login(login: string, password: string): Promise<AuthResponse>;
+  Register(username: string, email: string, password: string): Promise<AuthResponse>;
+  Logout(): Promise<void>;
+  GetCurrentUser(): Promise<User | null>;
+  // Etapa 3 — catálogo do servidor e biblioteca
+  SearchServerCatalog(
+    query: string,
+    genre: string,
+    limit: number,
+    offset: number,
+  ): Promise<SearchGamesResponse>;
+  ListLibraryGames(): Promise<LibraryGame[]>;
+  SaveLibraryGame(req: SaveLibraryGameRequest): Promise<LibraryGame>;
+  RemoveLibraryGame(appID: number): Promise<void>;
+  SelectExecutableFile(): Promise<string>;
+  SelectDirectory(): Promise<string>;
+  // Etapa 3 — downloads em lote
+  PauseAllDownloads(): Promise<void>;
+  ResumeAllDownloads(): Promise<void>;
+  // Etapa 3 — cloud saves (leitura/exclusão) e stubs da Etapa 5
+  ListGameCloudSaves(appID: number): Promise<GameSnapshotsResponse>;
+  DeleteGameCloudSave(appID: number, snapshotID: string): Promise<void>;
+  LaunchGame(appID: number): Promise<void>;
+  BackupSaveNow(appID: number): Promise<void>;
+  RestoreCloudSave(appID: number, snapshotID: string): Promise<void>;
+}
+
+interface MeshWindow {
+  go?: {
+    main?: {
+      App?: WailsAppBindings;
+    };
+  };
+  runtime?: {
+    EventsOn(eventName: string, callback: (data: unknown) => void): void;
+    EventsOff(eventName: string): void;
+  };
+}
+
+function getBindings(): WailsAppBindings {
+  const wailsWindow = window as unknown as MeshWindow;
+  const bindings = wailsWindow.go?.main?.App;
+  if (!bindings) {
+    throw new Error(
+      "Bindings do Wails indisponíveis (execute via `wails dev`, não pelo navegador).",
+    );
+  }
+  return bindings;
+}
+
+export function hasWailsBindings(): boolean {
+  const wailsWindow = window as unknown as MeshWindow;
+  return Boolean(wailsWindow.go?.main?.App);
+}
+
+// --- Etapa 0 ---
+export async function getConfig(): Promise<MeshConfig> {
+  return getBindings().GetConfig();
+}
+
+export async function saveConfig(config: MeshConfig): Promise<void> {
+  return getBindings().SaveConfig(config);
+}
+
+export async function checkServerHealth(): Promise<ServerHealth> {
+  return getBindings().CheckServerHealth();
+}
+
+// --- Etapa 1 ---
+export async function addSource(name: string, url: string): Promise<Source> {
+  return getBindings().AddSource(name, url);
+}
+
+export async function listSources(): Promise<Source[]> {
+  return getBindings().ListSources();
+}
+
+export async function toggleSource(id: string, enabled: boolean): Promise<void> {
+  return getBindings().ToggleSource(id, enabled);
+}
+
+export async function removeSource(id: string): Promise<void> {
+  return getBindings().RemoveSource(id);
+}
+
+export async function syncSource(id: string): Promise<SyncResult> {
+  return getBindings().SyncSource(id);
+}
+
+export async function syncAllSources(): Promise<SyncResult[]> {
+  return getBindings().SyncAllSources();
+}
+
+export async function selectJSONFile(): Promise<string> {
+  return getBindings().SelectJSONFile();
+}
+
+export async function importLocalSource(name: string, filePath: string): Promise<Source> {
+  return getBindings().ImportLocalSource(name, filePath);
+}
+
+export async function searchCatalog(query: string): Promise<CatalogSearchResult[]> {
+  return getBindings().SearchCatalog(query);
+}
+
+export async function getCatalogGameDetails(steamAppID: number): Promise<GameDetail> {
+  return getBindings().GetCatalogGameDetails(steamAppID);
+}
+
+// --- Etapa 2 ---
+export async function startMagnetDownload(
+  title: string,
+  magnetURI: string,
+  steamAppID?: number,
+  saveDir?: string,
+): Promise<string> {
+  return getBindings().StartMagnetDownload(title, magnetURI, steamAppID, saveDir);
+}
+
+export async function pauseDownload(infohash: string): Promise<void> {
+  return getBindings().PauseDownload(infohash);
+}
+
+export async function resumeDownload(infohash: string): Promise<void> {
+  return getBindings().ResumeDownload(infohash);
+}
+
+export async function removeDownload(infohash: string, deleteFiles: boolean): Promise<void> {
+  return getBindings().RemoveDownload(infohash, deleteFiles);
+}
+
+export async function listDownloads(): Promise<DownloadProgress[]> {
+  return getBindings().ListDownloads();
+}
+
+// --- Etapa 3: janela, conta, biblioteca, lote e cloud saves ---
+export async function windowMinimize(): Promise<void> {
+  return getBindings().WindowMinimize();
+}
+
+export async function windowToggleMaximize(): Promise<void> {
+  return getBindings().WindowToggleMaximize();
+}
+
+export async function hideToTray(): Promise<void> {
+  return getBindings().HideToTray();
+}
+
+export async function quitApp(): Promise<void> {
+  return getBindings().QuitApp();
+}
+
+export async function setCurrentRoute(url: string, view: string): Promise<void> {
+  if (!hasWailsBindings()) return;
+  return getBindings().SetCurrentRoute(url, view);
+}
+
+export async function login(loginValue: string, password: string): Promise<AuthResponse> {
+  return getBindings().Login(loginValue, password);
+}
+
+export async function register(
+  username: string,
+  email: string,
+  password: string,
+): Promise<AuthResponse> {
+  return getBindings().Register(username, email, password);
+}
+
+export async function logout(): Promise<void> {
+  return getBindings().Logout();
+}
+
+export async function getCurrentUser(): Promise<User | null> {
+  return getBindings().GetCurrentUser();
+}
+
+export async function searchServerCatalog(
+  query: string,
+  genre: string,
+  limit: number,
+  offset: number,
+): Promise<SearchGamesResponse> {
+  return getBindings().SearchServerCatalog(query, genre, limit, offset);
+}
+
+export async function listLibraryGames(): Promise<LibraryGame[]> {
+  return getBindings().ListLibraryGames();
+}
+
+export async function saveLibraryGame(req: SaveLibraryGameRequest): Promise<LibraryGame> {
+  return getBindings().SaveLibraryGame(req);
+}
+
+export async function removeLibraryGame(appID: number): Promise<void> {
+  return getBindings().RemoveLibraryGame(appID);
+}
+
+export async function selectExecutableFile(): Promise<string> {
+  return getBindings().SelectExecutableFile();
+}
+
+export async function selectDirectory(): Promise<string> {
+  return getBindings().SelectDirectory();
+}
+
+export async function pauseAllDownloads(): Promise<void> {
+  return getBindings().PauseAllDownloads();
+}
+
+export async function resumeAllDownloads(): Promise<void> {
+  return getBindings().ResumeAllDownloads();
+}
+
+export async function listGameCloudSaves(appID: number): Promise<GameSnapshotsResponse> {
+  return getBindings().ListGameCloudSaves(appID);
+}
+
+export async function deleteGameCloudSave(appID: number, snapshotID: string): Promise<void> {
+  return getBindings().DeleteGameCloudSave(appID, snapshotID);
+}
+
+export async function launchGame(appID: number): Promise<void> {
+  return getBindings().LaunchGame(appID);
+}
+
+export async function backupSaveNow(appID: number): Promise<void> {
+  return getBindings().BackupSaveNow(appID);
+}
+
+export async function restoreCloudSave(appID: number, snapshotID: string): Promise<void> {
+  return getBindings().RestoreCloudSave(appID, snapshotID);
+}
+
+// --- Eventos (downloads) — sempre via useEffect com cleanup (EventsOff) ---
+export const DOWNLOADS_PROGRESS_EVENT = "downloads:progress";
+export const DOWNLOADS_COMPLETED_EVENT = "downloads:completed";
+
+function onWailsEvent(eventName: string, callback: (data: unknown) => void): () => void {
+  const wailsWindow = window as unknown as MeshWindow;
+  if (!wailsWindow.runtime) return () => undefined;
+  wailsWindow.runtime.EventsOn(eventName, callback);
+  return () => {
+    wailsWindow.runtime?.EventsOff(eventName);
+  };
+}
+
+/** Inscreve em `downloads:progress` (payload: DownloadProgress[]). Retorna a função de cleanup. */
+export function onDownloadsProgress(callback: (progress: DownloadProgress[]) => void): () => void {
+  return onWailsEvent(DOWNLOADS_PROGRESS_EVENT, (data) => {
+    callback(data as DownloadProgress[]);
+  });
+}
+
+/** Inscreve em `downloads:completed` (payload: DownloadProgress). Retorna a função de cleanup. */
+export function onDownloadsCompleted(callback: (progress: DownloadProgress) => void): () => void {
+  return onWailsEvent(DOWNLOADS_COMPLETED_EVENT, (data) => {
+    callback(data as DownloadProgress);
+  });
+}

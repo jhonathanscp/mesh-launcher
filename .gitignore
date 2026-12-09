@@ -1,0 +1,23 @@
+# Binário desktop (Wails)
+build/bin/
+build/*.exe
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Banco SQLite local e artefatos WAL
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+
+# Temporários / editor
+*.log
+*.tmp
+.env
+.env.local
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

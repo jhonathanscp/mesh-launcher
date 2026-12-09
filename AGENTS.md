@@ -50,7 +50,8 @@ mesh-launcher/
 │       ├── syncer.go               # Compactação ZIP, cálculo SHA-256, backup preventivo e upload/restore
 │       ├── paths_windows.go        # Expansão de %APPDATA%, %LOCALAPPDATA%, %USERPROFILE%
 │       └── paths_linux.go          # Expansão XDG e prefixos Wine/Proton (compatdata)
-└── frontend/                       # SPA React + TypeScript + Tailwind CSS
+└── frontend/                       # SPA React + TypeScript + Tailwind CSS v4
+    ├── src/index.css               # Tailwind v4 CSS-first (@theme com os tokens Mesh)
     └── src/
         ├── features/               # explore, library, downloads, sources, settings
         └── shared/                 # Wrappers tipados do Wails, hooks de eventos e UI base

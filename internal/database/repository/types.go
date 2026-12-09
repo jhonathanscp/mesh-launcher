@@ -1,0 +1,118 @@
+// Package repository implementa o acesso tipado ao SQLite local
+// (sources/source_items+FTS5, catalog_cache, library_games, downloads).
+package repository
+
+import "time"
+
+// Source é uma fonte JSON Hydra cadastrada pelo usuário.
+type Source struct {
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	URL          string  `json:"url"`
+	Enabled      bool    `json:"enabled"`
+	ItemsCount   int     `json:"items_count"`
+	LastSyncedAt *string `json:"last_synced_at,omitempty"`
+	LastError    *string `json:"last_error,omitempty"`
+	CreatedAt    string  `json:"created_at"`
+}
+
+// SourceItem é uma entrada extraída de uma fonte (nunca enviada ao servidor).
+type SourceItem struct {
+	ID              int64  `json:"id"`
+	SourceID        string `json:"source_id"`
+	RawTitle        string `json:"raw_title"`
+	NormalizedTitle string `json:"normalized_title"`
+	SteamAppID      *int64 `json:"steam_app_id,omitempty"`
+	URIsJSON        string `json:"uris_json"`
+	FileSize        string `json:"file_size"`
+	UploadDate      string `json:"upload_date"`
+}
+
+// CatalogGame é o cache local de metadados vindos do mesh-server.
+type CatalogGame struct {
+	SteamAppID         int64  `json:"steam_app_id"`
+	Title              string `json:"title"`
+	Slug               string `json:"slug"`
+	CoverURL           string `json:"cover_url"`
+	BannerURL          string `json:"banner_url"`
+	ScreenshotsJSON    string `json:"screenshots_json"`
+	Description        string `json:"description"`
+	Developer          string `json:"developer"`
+	ReleaseYear        *int64 `json:"release_year,omitempty"`
+	GenresJSON         string `json:"genres_json"`
+	SavePathsWinJSON   string `json:"save_paths_win_json"`
+	SavePathsLinuxJSON string `json:"save_paths_linux_json"`
+	UpdatedAt          string `json:"updated_at"`
+}
+
+// LibraryGame é um jogo instalado/vinculado nesta máquina.
+type LibraryGame struct {
+	SteamAppID       int64   `json:"steam_app_id"`
+	Title            string  `json:"title"`
+	ExePath          string  `json:"exe_path"`
+	LaunchArgs       string  `json:"launch_args"`
+	CustomSavePath   string  `json:"custom_save_path"`
+	AutoCloudSave    bool    `json:"auto_cloud_save"`
+	PlaytimeMinutes  int64   `json:"playtime_minutes"`
+	LastPlayedAt     *string `json:"last_played_at,omitempty"`
+	LastSyncedSHA256 string  `json:"last_synced_sha256"`
+	UpdatedAt        string  `json:"updated_at"`
+}
+
+// Download é um registro persistente da fila do motor de downloads.
+type Download struct {
+	Infohash        string `json:"infohash"`
+	SteamAppID      *int64 `json:"steam_app_id,omitempty"`
+	Title           string `json:"title"`
+	MagnetURI       string `json:"magnet_uri"`
+	SaveDir         string `json:"save_dir"`
+	Status          string `json:"status"` // queued|downloading|paused|seeding|completed|error
+	TotalBytes      int64  `json:"total_bytes"`
+	DownloadedBytes int64  `json:"downloaded_bytes"`
+	ErrorMessage    string `json:"error_message"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
+// CatalogSearchResult é um grupo da busca unificada: um jogo (por
+// steam_app_id ou, sem resolução, por normalized_title) com todos os
+// repacks encontrados nas fontes locais.
+type CatalogSearchResult struct {
+	SteamAppID      *int64       `json:"steam_app_id,omitempty"`
+	NormalizedTitle string       `json:"normalized_title"`
+	Title           string       `json:"title"`
+	CoverURL        string       `json:"cover_url,omitempty"`
+	BannerURL       string       `json:"banner_url,omitempty"`
+	Genres          []string     `json:"genres,omitempty"`
+	ReleaseYear     *int64       `json:"release_year,omitempty"`
+	RepackCount     int          `json:"repack_count"`
+	Items           []SourceItem `json:"items"`
+}
+
+// GameDetail reúne os metadados do catálogo (se houver) e as opções de
+// download locais de um jogo para a tela de detalhes (Etapas 1/4).
+type GameDetail struct {
+	SteamAppID      int64        `json:"steam_app_id"`
+	Catalog         *CatalogGame `json:"catalog,omitempty"`
+	NormalizedTitle string       `json:"normalized_title,omitempty"`
+	Options         []SourceItem `json:"options"`
+}
+
+// Status de download reconhecidos (ver PLANO_ACAO.md §5).
+const (
+	StatusQueued      = "queued"
+	StatusDownloading = "downloading"
+	StatusPaused      = "paused"
+	StatusSeeding     = "seeding"
+	StatusCompleted   = "completed"
+	StatusError       = "error"
+)
+
+func nowUTC() string { return time.Now().UTC().Format(time.RFC3339) }
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

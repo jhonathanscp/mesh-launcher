@@ -45,6 +45,8 @@ export namespace downloader {
 	    upload_speed_bps: number;
 	    peers_connected: number;
 	    save_dir: string;
+	    has_metadata: boolean;
+	    error_message?: string;
 	    eta_seconds: number;
 	
 	    static createFrom(source: any = {}) {
@@ -64,6 +66,8 @@ export namespace downloader {
 	        this.upload_speed_bps = source["upload_speed_bps"];
 	        this.peers_connected = source["peers_connected"];
 	        this.save_dir = source["save_dir"];
+	        this.has_metadata = source["has_metadata"];
+	        this.error_message = source["error_message"];
 	        this.eta_seconds = source["eta_seconds"];
 	    }
 	}

@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/bencode"
+	"github.com/anacrolix/torrent/metainfo"
 	"github.com/jhonathanscp/mesh-launcher/internal/config"
 	"github.com/jhonathanscp/mesh-launcher/internal/database"
 	"github.com/jhonathanscp/mesh-launcher/internal/database/repository"
@@ -280,6 +283,192 @@ func TestSpeedTrackerMovingAverage3s(t *testing.T) {
 	if down, up := tracker.Add(t0.Add(4*time.Second), 9_000_000, 4_000_000); down != 2_000_000 || up != 1_000_000 {
 		t.Fatalf("janela = %d/%d, want 2000000/1000000", down, up)
 	}
+}
+
+func TestBuildClientConfigPolicies(t *testing.T) {
+	dir := t.TempDir()
+	cfgMgr, err := config.NewManager(filepath.Join(dir, "cfg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfgMgr.Load(); err != nil {
+		t.Fatal(err)
+	}
+	downloadDir := filepath.Join(dir, "downloads")
+	cfg := cfgMgr.Config()
+	cfg.DefaultDownloadDir = downloadDir
+	if err := cfgMgr.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	db, err := database.Open(filepath.Join(dir, "mesh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	p := NewTorrentProvider(repository.NewDownloads(db), cfgMgr, &fakeEmitter{})
+
+	clientCfg, err := p.buildClientConfig()
+	if err != nil {
+		t.Fatalf("buildClientConfig: %v", err)
+	}
+	if _, err := os.Stat(downloadDir); err != nil {
+		t.Errorf("diretório de downloads deveria ser criado antes do cliente: %v", err)
+	}
+	if clientCfg.DataDir != downloadDir {
+		t.Errorf("DataDir = %q, want %q", clientCfg.DataDir, downloadDir)
+	}
+	if !clientCfg.HeaderObfuscationPolicy.Preferred || clientCfg.HeaderObfuscationPolicy.RequirePreferred {
+		t.Errorf("obfuscação = %+v, want Preferred=true RequirePreferred=false", clientCfg.HeaderObfuscationPolicy)
+	}
+	if clientCfg.DisableTCP || clientCfg.DisableUTP || clientCfg.NoDHT || clientCfg.DisablePEX {
+		t.Errorf("transporte desligado indevidamente: TCP=%v uTP=%v DHT=%v PEX=%v",
+			clientCfg.DisableTCP, clientCfg.DisableUTP, clientCfg.NoDHT, clientCfg.DisablePEX)
+	}
+	if clientCfg.NoUpload {
+		t.Error("NoUpload deveria ser false (upload permite unchoke enquanto baixa)")
+	}
+	if clientCfg.Seed {
+		t.Error("Seed global deveria ser false (seed pós-conclusão é por torrent)")
+	}
+}
+
+func TestAddFallbackTrackers(t *testing.T) {
+	// Sem trackers no magnet: ganha os fallbacks públicos.
+	spec := &torrent.TorrentSpec{}
+	addFallbackTrackers(spec)
+	count := 0
+	for _, tier := range spec.Trackers {
+		count += len(tier)
+	}
+	if count < 3 {
+		t.Fatalf("fallbacks adicionados = %d, want >=3: %v", count, spec.Trackers)
+	}
+
+	// Magnet já com 3+ trackers: intocado.
+	many := &torrent.TorrentSpec{Trackers: [][]string{{"udp://a:1/announce", "udp://b:2/announce", "udp://c:3/announce"}}}
+	addFallbackTrackers(many)
+	if len(many.Trackers) != 1 || len(many.Trackers[0]) != 3 {
+		t.Errorf("magnet com trackers suficientes não deveria mudar: %v", many.Trackers)
+	}
+
+	// Dedup: fallback já presente (outra caixa) não duplica.
+	dup := &torrent.TorrentSpec{Trackers: [][]string{{"UDP://TRACKER.OPENTRACKR.ORG:1337/ANNOUNCE"}}}
+	addFallbackTrackers(dup)
+	seen := map[string]int{}
+	for _, tier := range dup.Trackers {
+		for _, tr := range tier {
+			seen[tr]++
+		}
+	}
+	if seen["UDP://TRACKER.OPENTRACKR.ORG:1337/ANNOUNCE"] != 1 {
+		t.Errorf("tracker duplicado após fallback: %v -> %v", dup.Trackers, seen)
+	}
+	for _, fb := range publicTrackerFallbacks {
+		if fb != "udp://tracker.opentrackr.org:1337/announce" && seen[fb] != 1 {
+			t.Errorf("fallback %q ausente/duplicado: %v", fb, seen)
+		}
+	}
+}
+
+func TestStatusAllowsDownloadOnInfo(t *testing.T) {
+	for status, want := range map[string]bool{
+		StatusDownloading: true,
+		StatusSeeding:     true,
+		StatusQueued:      true,
+		StatusPaused:      false,
+		StatusCompleted:   false,
+		StatusError:       false,
+		"":                false,
+	} {
+		if got := statusAllowsDownloadOnInfo(status); got != want {
+			t.Errorf("statusAllowsDownloadOnInfo(%q) = %v, want %v", status, got, want)
+		}
+	}
+}
+
+// Com metainfo local (Info presente na hora), o watcher deve disparar no
+// GotInfo já fechado, persistir o total e pedir as peças — o fluxo que
+// faltava nos magnets (DownloadAll antes do GotInfo pedía 0 peças).
+func TestWatchTorrentMetadataPersistsTotalOnInfo(t *testing.T) {
+	dir := t.TempDir()
+	cfgMgr, err := config.NewManager(filepath.Join(dir, "cfg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfgMgr.Load(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := cfgMgr.Config()
+	cfg.DefaultDownloadDir = filepath.Join(dir, "downloads")
+	if err := cfgMgr.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	db, err := database.Open(filepath.Join(dir, "mesh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	repo := repository.NewDownloads(db)
+	p := NewTorrentProvider(repo, cfgMgr, &fakeEmitter{})
+	port := 0 // aleatória: não colide com o app rodando na máquina (42069)
+	p.listenPort = &port
+	if err := p.startClient(); err != nil {
+		t.Fatalf("startClient: %v", err)
+	}
+	defer p.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p.runCtx = ctx
+
+	info := metainfo.Info{
+		Name:        "game.bin",
+		PieceLength: 16384,
+		Pieces:      make([]byte, 20),
+		Files:       []metainfo.FileInfo{{Length: 100, Path: []string{"game.bin"}}},
+	}
+	infoBytes, err := bencode.Marshal(info)
+	if err != nil {
+		t.Fatalf("marshal info: %v", err)
+	}
+	mi := &metainfo.MetaInfo{InfoBytes: infoBytes}
+	spec := torrent.TorrentSpecFromMetaInfo(mi)
+	// Sem Storage própria: usa o DefaultStorage do cliente (fechado no
+	// p.Close(), senão o TempDir do Windows não remove o bolt.db).
+	tr, _, err := p.client.AddTorrentSpec(spec)
+	if err != nil {
+		t.Fatalf("AddTorrentSpec: %v", err)
+	}
+	if tr.Info() == nil {
+		t.Fatal("metainfo local deveria trazer Info imediato")
+	}
+	hash := tr.InfoHash().HexString()
+	rec := &repository.Download{
+		Infohash: hash, Title: "Jogo Teste",
+		MagnetURI: "magnet:?xt=urn:btih:" + hash,
+		SaveDir:   filepath.Join(dir, "data"), Status: StatusDownloading,
+	}
+	if err := repo.Create(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+
+	p.watchTorrentMetadata(ctx, tr, hash)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		got, gerr := repo.GetByInfohash(ctx, hash)
+		if gerr == nil && got.TotalBytes == 100 {
+			return // watcher persistiu o total ao acordar no GotInfo
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	got, _ := repo.GetByInfohash(ctx, hash)
+	t.Fatalf("total persistido = %d (err=%v), want 100 após GotInfo", got.TotalBytes, got.ErrorMessage)
 }
 
 func TestHTTPStubReturnsNotImplemented(t *testing.T) {

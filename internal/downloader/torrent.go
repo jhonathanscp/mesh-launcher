@@ -44,6 +44,12 @@ type TorrentProvider struct {
 
 	started bool
 	closed  bool
+	// runCtx é o contexto de vida do provider (cancelado no Close);
+	// as goroutines de metadados dos torrents pendem dele.
+	runCtx context.Context
+	// listenPort sobrescreve a porta de escuta (testes usam 0 = aleatória;
+	// nil mantém o padrão da lib, 42069).
+	listenPort *int
 	// disableClient é usado apenas por testes do mesmo pacote: a máquina de
 	// estados e a persistência são exercitadas sem rede BitTorrent.
 	disableClient bool
@@ -101,6 +107,16 @@ func (p *TorrentProvider) Start(ctx context.Context) error {
 		}
 	}
 
+	// Contexto de vida do provider: as goroutines de metadados pendem dele
+	// e morrem no Close.
+	bgCtx, cancel := context.WithCancel(context.Background())
+	p.mu.Lock()
+	p.cancel = cancel
+	p.runCtx = bgCtx
+	p.done = make(chan struct{})
+	done := p.done
+	p.mu.Unlock()
+
 	records, err := p.repo.List(ctx)
 	if err != nil {
 		return fmt.Errorf("downloader: restaurar fila: %w", err)
@@ -128,41 +144,67 @@ func (p *TorrentProvider) Start(ctx context.Context) error {
 		if rec.Status == StatusPaused {
 			t.DisallowDataDownload()
 			t.DisallowDataUpload()
-		} else {
-			t.DownloadAll()
 		}
 		p.mu.Lock()
 		p.torrents[rec.Infohash] = t
 		p.mu.Unlock()
+		// DownloadAll SÓ após GotInfo (ver watchTorrentMetadata): chamar
+		// antes disso pede 0 peças e o torrent nunca baixa nada.
+		p.watchTorrentMetadata(bgCtx, t, rec.Infohash)
 	}
 
-	bgCtx, cancel := context.WithCancel(context.Background())
-	p.mu.Lock()
-	p.cancel = cancel
-	p.done = make(chan struct{})
-	done := p.done
-	p.mu.Unlock()
 	go p.tickLoop(bgCtx, done)
 	return nil
 }
 
-func (p *TorrentProvider) startClient() error {
+// buildClientConfig monta a configuração do cliente BitTorrent (testável):
+// diretório criado antes de iniciar, transporte completo (TCP+uTP+DHT+PEX),
+// ofuscação preferida sem exigir, upload ligado durante o download.
+func (p *TorrentProvider) buildClientConfig() (*torrent.ClientConfig, error) {
 	cfg := torrent.NewDefaultClientConfig()
 	if p.cfg != nil {
 		dir := p.cfg.Config().DefaultDownloadDir
 		if dir != "" {
-			_ = os.MkdirAll(dir, 0o755)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return nil, fmt.Errorf("downloader: criar diretório de downloads %s: %w", dir, err)
+			}
 			cfg.DataDir = dir
 		}
 	}
+	// Transporte completo e compatível: TCP+uTP, DHT e PEX ligados (sem eles
+	// sobram poucos peers) e ofuscação de cabeçalho (MSE) preferida sem ser
+	// obrigatória — peers estilo qBittorrent que exigem cripto funcionam, e
+	// os demais continuam aceitos em claro.
+	cfg.DisableTCP = false
+	cfg.DisableUTP = false
+	cfg.NoDHT = false
+	cfg.DisablePEX = false
+	cfg.HeaderObfuscationPolicy = torrent.HeaderObfuscationPolicy{Preferred: true, RequirePreferred: false}
+	// Upload PERMITIDO enquanto baixa: desconectar o upload
+	// (NoUpload/aggressive upload off) impede que peers nos deem unchoke e
+	// o download fica em 0 B/s mesmo com centenas de peers. O seed é
+	// cortado por torrent ao concluir (finishDownload → DisallowDataUpload,
+	// salvo seed_after_complete).
+	cfg.NoUpload = false
+	cfg.Seed = false
 	cfg.NoDefaultPortForwarding = true
+	if p.listenPort != nil {
+		cfg.ListenPort = *p.listenPort
+	}
 	lim := p.currentLimits()
 	if lim.maxConns > 0 {
 		cfg.EstablishedConnsPerTorrent = lim.maxConns
 	}
 	cfg.DownloadRateLimiter = kbpsToLimiter(lim.downloadKBps)
 	cfg.UploadRateLimiter = kbpsToLimiter(lim.uploadKBps)
+	return cfg, nil
+}
 
+func (p *TorrentProvider) startClient() error {
+	cfg, err := p.buildClientConfig()
+	if err != nil {
+		return err
+	}
 	client, err := torrent.NewClient(cfg)
 	if err != nil {
 		return fmt.Errorf("downloader: criar cliente torrent: %w", err)
@@ -185,6 +227,7 @@ func (p *TorrentProvider) addToClient(rec *repository.Download) (*torrent.Torren
 	if rec.Title != "" {
 		spec.DisplayName = rec.Title
 	}
+	addFallbackTrackers(spec)
 	t, _, err := p.client.AddTorrentSpec(spec)
 	if err != nil {
 		return nil, err
@@ -198,6 +241,106 @@ func (p *TorrentProvider) applyLimitsToTorrent(t *torrent.Torrent) {
 	t.SetRateLimiters(kbpsToLimiter(lim.downloadKBps), kbpsToLimiter(lim.uploadKBps))
 	if lim.maxConns > 0 {
 		t.SetMaxEstablishedConns(lim.maxConns)
+	}
+}
+
+// publicTrackerFallbacks são trackers públicos estáveis adicionados a
+// magnets com poucos trackers próprios (a maioria dos magnets Hydra traz
+// 0–2, o que deixa o enxame pequeno demais para achar peers).
+var publicTrackerFallbacks = []string{
+	"udp://tracker.opentrackr.org:1337/announce",
+	"udp://open.psychodalia.net:8000/announce",
+	"udp://tracker.torrent.eu.org:451/announce",
+	"udp://open.demonii.com:1337/announce",
+	"udp://tracker.openbittorrent.com:80/announce",
+	"udp://exodus.desync.com:6969/announce",
+}
+
+// addFallbackTrackers acrescenta trackers públicos ao spec quando o magnet
+// tem menos de 3 trackers distintos (deduplicado, sem repetir os do magnet).
+func addFallbackTrackers(spec *torrent.TorrentSpec) {
+	if spec == nil {
+		return
+	}
+	seen := map[string]bool{}
+	count := 0
+	for _, tier := range spec.Trackers {
+		for _, tr := range tier {
+			key := strings.ToLower(strings.TrimSpace(tr))
+			if key != "" && !seen[key] {
+				seen[key] = true
+				count++
+			}
+		}
+	}
+	if count >= 3 {
+		return
+	}
+	missing := make([]string, 0, len(publicTrackerFallbacks))
+	for _, fb := range publicTrackerFallbacks {
+		if !seen[strings.ToLower(fb)] {
+			missing = append(missing, fb)
+		}
+	}
+	if len(missing) > 0 {
+		spec.Trackers = append(spec.Trackers, missing)
+	}
+}
+
+// statusAllowsDownloadOnInfo decide se, ao chegar os metadados, o torrent
+// deve pedir todas as peças (false = pausado/terminal: nunca baixa sozinho).
+func statusAllowsDownloadOnInfo(status string) bool {
+	switch status {
+	case StatusDownloading, StatusSeeding, StatusQueued:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *TorrentProvider) runContext() context.Context {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.runCtx != nil {
+		return p.runCtx
+	}
+	return context.Background()
+}
+
+// watchTorrentMetadata aguarda os metadados do magnet e SÓ ENTÃO pede as
+// peças. DownloadAll() antes de GotInfo() é um no-op (numPieces()==0):
+// era a causa de "centenas de peers, 0 B/s para sempre". Ao acordar,
+// persiste o tamanho total e respeita o status atual no SQLite (pausado
+// não baixa; retomado baixa).
+func (p *TorrentProvider) watchTorrentMetadata(ctx context.Context, t *torrent.Torrent, infohash string) {
+	if t == nil {
+		return
+	}
+	go func() {
+		select {
+		case <-t.GotInfo():
+		case <-ctx.Done():
+			return
+		}
+		if total := t.Length(); total > 0 {
+			_ = p.repo.UpdateProgress(ctx, infohash, t.BytesCompleted(), total)
+		}
+		rec, err := p.repo.GetByInfohash(ctx, infohash)
+		if err != nil {
+			return
+		}
+		if statusAllowsDownloadOnInfo(rec.Status) {
+			t.AllowDataDownload()
+			t.AllowDataUpload()
+			t.DownloadAll()
+		}
+		p.emitProgressNow(ctx)
+	}()
+}
+
+func (p *TorrentProvider) emitProgressNow(ctx context.Context) {
+	if list, err := p.List(ctx); err == nil && list != nil {
+		p.emitter.Emit(EventProgress, list)
 	}
 }
 
@@ -285,10 +428,13 @@ func (p *TorrentProvider) AddMagnet(ctx context.Context, req AddDownloadRequest)
 			_ = p.repo.UpdateStatus(ctx, infohash, StatusError, err.Error())
 			return "", fmt.Errorf("downloader: adicionar magnet: %w", err)
 		}
-		t.DownloadAll()
 		p.mu.Lock()
 		p.torrents[infohash] = t
 		p.mu.Unlock()
+		// NUNCA DownloadAll() aqui: os metadados ainda não chegaram e o
+		// pedido cobriria 0 peças para sempre. O watcher pede tudo quando
+		// GotInfo() fechar (e persiste o total na hora).
+		p.watchTorrentMetadata(p.runContext(), t, infohash)
 	}
 	return infohash, nil
 }
@@ -313,12 +459,16 @@ func (p *TorrentProvider) Resume(ctx context.Context, infohash string) error {
 	if _, err := p.repo.GetByInfohash(ctx, infohash); err != nil {
 		return normNotFound(err)
 	}
-	if t := p.torrentOf(infohash); t != nil {
-		t.DownloadAll()
-	}
 	p.resetTracker(infohash)
 	if err := p.repo.UpdateStatus(ctx, infohash, StatusDownloading, ""); err != nil {
 		return err
+	}
+	if t := p.torrentOf(infohash); t != nil {
+		// DownloadAll só funciona depois dos metadados: o watcher decide
+		// pelo status atualizado (downloading) e pede tudo na hora certa.
+		// Se os metadados já chegaram, GotInfo() já está fechado e o
+		// DownloadAll acontece imediatamente no watcher.
+		p.watchTorrentMetadata(p.runContext(), t, infohash)
 	}
 	return nil
 }
@@ -401,6 +551,7 @@ func (p *TorrentProvider) List(ctx context.Context) ([]DownloadProgress, error) 
 			DownloadedBytes: rec.DownloadedBytes,
 			TotalBytes:      rec.TotalBytes,
 			SaveDir:         rec.SaveDir,
+			ErrorMessage:    rec.ErrorMessage,
 			ETASeconds:      -1,
 		}
 
@@ -415,6 +566,7 @@ func (p *TorrentProvider) List(ctx context.Context) ([]DownloadProgress, error) 
 
 		var uploadedCum int64
 		if t != nil {
+			progress.HasMetadata = t.Info() != nil
 			progress.DownloadedBytes = t.BytesCompleted()
 			if l := t.Length(); l > 0 {
 				progress.TotalBytes = l

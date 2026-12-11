@@ -58,6 +58,11 @@ type DownloadProgress struct {
 	UploadSpeedBPS   int64   `json:"upload_speed_bps"`
 	PeersConnected   int     `json:"peers_connected"`
 	SaveDir          string  `json:"save_dir"`
+	// HasMetadata é false enquanto o magnet ainda não trouxe os metadados
+	// (Info()==nil): a UI mostra "Obtendo metadados..." em vez de 0 B/ETA 0s.
+	HasMetadata bool `json:"has_metadata"`
+	// ErrorMessage é o último erro persistido (magnet/storage), se houver.
+	ErrorMessage string `json:"error_message,omitempty"`
 	// ETASeconds é -1 quando desconhecido (sem velocidade ou sem total).
 	ETASeconds int64 `json:"eta_seconds"`
 }

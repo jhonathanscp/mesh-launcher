@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Gauge,
@@ -119,6 +120,8 @@ export function Downloads() {
     const badge = statusBadge(item.status);
     const isPausedLike = item.status === "paused" || item.status === "queued";
     const percent = Math.min(100, Math.max(0, item.progress_percent));
+    const obtainingMetadata =
+      !item.has_metadata && (item.status === "downloading" || item.status === "queued");
     return (
       <article
         key={item.infohash}
@@ -132,15 +135,29 @@ export function Downloads() {
             </p>
           </div>
           <span className={`shrink-0 rounded-sm border px-2 py-0.5 text-label-sm font-semibold ${badge.className}`}>
-            {badge.label}
+            {obtainingMetadata ? "Obtendo metadados..." : badge.label}
           </span>
         </div>
 
-        <div className="mt-gutter-md flex flex-wrap gap-gutter-xl font-mono text-mono-md text-on-surface-variant tabular-nums">
-          <span className="text-secondary-soft">{formatSpeed(item.download_speed_bps)}</span>
-          <span>{item.peers_connected} peers</span>
-          <span>ETA {formatETA(item.eta_seconds)}</span>
-        </div>
+        {obtainingMetadata ? (
+          <p className="mt-gutter-md flex flex-wrap items-center gap-gutter-xl font-mono text-mono-md text-on-surface-variant tabular-nums">
+            <span>Obtendo metadados...</span>
+            <span>{item.peers_connected} peers</span>
+          </p>
+        ) : (
+          <div className="mt-gutter-md flex flex-wrap gap-gutter-xl font-mono text-mono-md text-on-surface-variant tabular-nums">
+            <span className="text-secondary-soft">{formatSpeed(item.download_speed_bps)}</span>
+            <span>{item.peers_connected} peers</span>
+            <span>ETA {formatETA(item.eta_seconds)}</span>
+          </div>
+        )}
+
+        {item.error_message && (
+          <p className="mt-gutter-md flex items-start gap-gutter-sm rounded-control border border-error/40 bg-error/10 px-gutter-md py-gutter-sm text-body-sm text-error">
+            <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+            <span className="min-w-0 break-all">{item.error_message}</span>
+          </p>
+        )}
 
         <div
           className="mt-gutter-md h-2 overflow-hidden rounded-full bg-surface-variant"
@@ -155,12 +172,18 @@ export function Downloads() {
             style={{ width: `${percent}%` }}
           />
         </div>
-        <div className="mt-gutter-xs flex items-center justify-between font-mono text-mono-sm text-on-surface-variant tabular-nums">
-          <span>
-            {formatBytes(item.downloaded_bytes)} / {item.total_bytes > 0 ? formatBytes(item.total_bytes) : "…"}
-          </span>
-          <span className="text-secondary-soft">{percent.toFixed(1)}%</span>
-        </div>
+        {obtainingMetadata ? (
+          <p className="mt-gutter-xs font-mono text-mono-sm text-on-surface-variant tabular-nums">
+            Tamanho desconhecido até os metadados chegarem
+          </p>
+        ) : (
+          <div className="mt-gutter-xs flex items-center justify-between font-mono text-mono-sm text-on-surface-variant tabular-nums">
+            <span>
+              {formatBytes(item.downloaded_bytes)} / {item.total_bytes > 0 ? formatBytes(item.total_bytes) : "…"}
+            </span>
+            <span className="text-secondary-soft">{percent.toFixed(1)}%</span>
+          </div>
+        )}
 
         <div className="mt-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
           <label className="flex cursor-pointer items-center gap-gutter-sm text-body-sm text-on-surface-variant">

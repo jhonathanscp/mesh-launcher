@@ -199,6 +199,8 @@ export interface DownloadProgress {
   peers_connected: number;
   save_dir: string;
   eta_seconds: number;
+  has_metadata: boolean;
+  error_message?: string;
 }
 
 // --- Etapa 3: conta, servidor, biblioteca e cloud saves ---

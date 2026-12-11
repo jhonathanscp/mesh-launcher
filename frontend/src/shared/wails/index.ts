@@ -54,6 +54,7 @@ export interface SyncResult {
   unresolved: number;
   resolver_calls: number;
   synced_at: string;
+  pending_titles: number;
 }
 
 /** Estado autoritativo da sincronização (binding GetSyncStatus). */

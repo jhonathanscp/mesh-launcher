@@ -627,6 +627,7 @@ export namespace sources {
 	    unresolved: number;
 	    resolver_calls: number;
 	    synced_at: string;
+	    pending_titles: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new SyncResult(source);
@@ -641,6 +642,7 @@ export namespace sources {
 	        this.unresolved = source["unresolved"];
 	        this.resolver_calls = source["resolver_calls"];
 	        this.synced_at = source["synced_at"];
+	        this.pending_titles = source["pending_titles"];
 	    }
 	}
 	export class SyncStatus {

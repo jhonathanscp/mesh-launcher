@@ -60,6 +60,18 @@ func main() {
 	}()
 
 	log.Printf("mesh-launcher iniciando (pid %d)", os.Getpid())
+
+	// Instância única: como fechar/esconder mantém o processo na bandeja,
+	// abrir o exe de novo NÃO pode criar um segundo processo disputando o
+	// mesmo SQLite/servidor. A segunda instância encerra na hora (a que
+	// já roda continua na bandeja; use "Abrir Mesh" nela).
+	lock, acquired := acquireInstanceLock()
+	if !acquired {
+		log.Printf("mesh-launcher: outra instância já está em execução (bandeja); encerrando esta")
+		return
+	}
+	defer lock.Release()
+
 	app := NewApp()
 
 	setupTray(app)

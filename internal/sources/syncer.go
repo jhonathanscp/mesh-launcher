@@ -32,6 +32,12 @@ const (
 	// servidor já respondeu como não-resolvidos não são reenviados dentro
 	// dela (evita re-resolver milhares de títulos a cada abertura).
 	resolveAttemptTTL = 7 * 24 * time.Hour
+	// resolvePassBudgetDefault limita a passada de resolução POR fonte/sync:
+	// baixar + indexar o JSON é rápido (segundos); enriquecer milhares de
+	// títulos frios no servidor leva horas (rate-limit da Steam). A sync
+	// termina ao atingir o orçamento com os títulos restantes pendentes —
+	// a próxima sincronização retoma de onde parou (nada é refeito).
+	resolvePassBudgetDefault = 2 * time.Minute
 )
 
 // Eventos de sincronização emitidos pelo Syncer via EventEmitter (a UI só
@@ -114,6 +120,9 @@ type SyncResult struct {
 	Unresolved    int    `json:"unresolved"`
 	ResolverCalls int    `json:"resolver_calls"`
 	SyncedAt      string `json:"synced_at"`
+	// PendingTitles: títulos que ainda aguardam resolução (orçamento da
+	// passada esgotado ou lote falho) — retomados na próxima sincronização.
+	PendingTitles int `json:"pending_titles"`
 }
 
 // Syncer baixa fontes Hydra, persiste os itens localmente e resolve títulos
@@ -130,6 +139,9 @@ type Syncer struct {
 
 	emitter EventEmitter
 	tokens  TokenProvider
+	// resolvePassBudget limita a passada de resolução por sync (testes usam
+	// orçamento mínimo para exercitar a parada retomável).
+	resolvePassBudget time.Duration
 	// serverBaseURL é o host do mesh-server; só URLs nesse host recebem JWT.
 	serverBaseURL string
 
@@ -157,11 +169,21 @@ type Syncer struct {
 
 func NewSyncer(sources *repository.SourcesRepository, catalog *repository.CatalogRepository, resolver TitleResolver) *Syncer {
 	return &Syncer{
-		sources:    sources,
-		catalog:    catalog,
-		resolver:   resolver,
-		httpClient: newBrowserHTTPClient(),
+		sources:           sources,
+		catalog:           catalog,
+		resolver:          resolver,
+		httpClient:        newBrowserHTTPClient(),
+		resolvePassBudget: resolvePassBudgetDefault,
 	}
+}
+
+// WithResolvePassBudget sobrescreve o orçamento da passada de resolução
+// (testes). Valores <=0 mantêm o padrão.
+func (s *Syncer) WithResolvePassBudget(d time.Duration) *Syncer {
+	if d > 0 {
+		s.resolvePassBudget = d
+	}
+	return s
 }
 
 func NewSyncerWithHTTPClient(sources *repository.SourcesRepository, catalog *repository.CatalogRepository, resolver TitleResolver, hc *http.Client) *Syncer {
@@ -906,10 +928,24 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 	}
 	emitProgress(len(misses))
 
+	budget := s.resolvePassBudget
+	if budget <= 0 {
+		budget = resolvePassBudgetDefault
+	}
+	passStart := time.Now()
 	totalBatches := (len(misses) + batchSize - 1) / batchSize
 	failedBatches := 0
+	failedTitles := 0
 	var firstResolveErr error
 	for start := 0; start < len(misses); start += batchSize {
+		// Orçamento da passada esgotado: termina a sync como sucesso
+		// parcial retomável (indexação já persistida; títulos restantes
+		// ficam pendentes para a próxima sincronização — nunca refeitos).
+		if start > 0 && time.Since(passStart) > budget {
+			result.PendingTitles = (len(misses) - start) + failedTitles
+			emitProgress(len(misses) - start)
+			return nil
+		}
 		end := min(start+batchSize, len(misses))
 		batch := misses[start:end]
 
@@ -925,6 +961,7 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 				// só repetiria o mesmo 401 — interromper já, com o erro
 				// classificado para a UI voltar ao login.
 				result.Unresolved += len(batch) + (len(misses) - end)
+				result.PendingTitles = failedTitles + len(batch) + (len(misses) - end)
 				return fmt.Errorf("sources: resolução de títulos interrompida por sessão inválida no mesh-server: %w", err)
 			}
 			// Resiliência parcial: a falha de um lote não interrompe os
@@ -934,6 +971,7 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 				firstResolveErr = err
 			}
 			failedBatches++
+			failedTitles += len(batch)
 			result.Unresolved += len(batch)
 			if end < len(misses) {
 				select {
@@ -974,6 +1012,7 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 		}
 		emitProgress(len(misses) - end)
 	}
+	result.PendingTitles = failedTitles
 	if failedBatches > 0 {
 		// Apenas o resumo vai para last_error (via markError no chamador);
 		// %w preserva o erro original para errors.Is (ex.: ErrOffline).

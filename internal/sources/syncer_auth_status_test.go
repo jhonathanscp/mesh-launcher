@@ -332,6 +332,50 @@ func TestResolvePendingAuthErrorAbortsImmediately(t *testing.T) {
 	}
 }
 
+func TestResolvePassBudgetStopsAndResumes(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	sourcesRepo := repository.NewSources(db)
+	catalogRepo := repository.NewCatalog(db)
+	resolver := &fakeResolver{}
+
+	srv := hydraServer(t, 60) // 2 lotes de 50
+	src := &repository.Source{Name: "Fonte Teste", URL: srv.URL, Enabled: true}
+	if err := sourcesRepo.Create(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	// Orçamento mínimo: só o primeiro lote roda nesta passada.
+	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, resolver).
+		WithResolvePassBudget(time.Nanosecond)
+	res, err := syncer.SyncSource(ctx, src)
+	if err != nil {
+		t.Fatalf("sync com orçamento esgotado deveria terminar como sucesso parcial retomável: %v", err)
+	}
+	if res.ItemsCount != 60 || res.ResolverCalls != 1 {
+		t.Fatalf("resultado = %+v, want 60 itens e 1 chamada de resolve", res)
+	}
+	if res.PendingTitles != 10 {
+		t.Errorf("pending_titles = %d, want 10 (segundo lote retomável)", res.PendingTitles)
+	}
+	if n := countRows(t, db, "SELECT COUNT(*) FROM source_items WHERE steam_app_id IS NOT NULL"); n != 50 {
+		t.Errorf("itens resolvidos após 1ª passada = %d, want 50", n)
+	}
+
+	// Próxima sincronização retoma os 10 restantes (sem refazer os 50).
+	syncer2 := sources.NewSyncer(sourcesRepo, catalogRepo, resolver)
+	res2, err := syncer2.SyncSource(ctx, src)
+	if err != nil {
+		t.Fatalf("sync retomada: %v", err)
+	}
+	if res2.PendingTitles != 0 {
+		t.Errorf("pending após retomada = %d, want 0", res2.PendingTitles)
+	}
+	if n := countRows(t, db, "SELECT COUNT(*) FROM source_items WHERE steam_app_id IS NOT NULL"); n != 60 {
+		t.Errorf("itens resolvidos após retomada = %d, want 60", n)
+	}
+}
+
 // unresolvedResolver responde 200 com tudo não-resolvido (cache negativo).
 type unresolvedResolver struct {
 	calls atomic.Int32

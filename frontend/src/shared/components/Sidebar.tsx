@@ -16,8 +16,8 @@ interface SidebarProps {
 
 function syncIndicatorText(status: SyncStatus): string {
   const titlesTotal = status.resolved_titles + status.pending_titles;
-  if (status.current_source_name && titlesTotal > 0) {
-    return `Sincronizando ${status.current_source_name}: ${status.resolved_titles}/${titlesTotal} títulos…`;
+  if (titlesTotal > 0) {
+    return `Sincronizando: ${status.resolved_titles}/${titlesTotal} títulos…`;
   }
   if (status.syncing_all && status.total_sources > 0) {
     return `Sincronizando ${status.completed_sources}/${status.total_sources}…`;

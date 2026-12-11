@@ -277,6 +277,53 @@ func (r *SourcesRepository) DistinctNormalizedTitlesWithoutAppID(ctx context.Con
 	return out, rows.Err()
 }
 
+// AttemptedTitlesSince devolve o conjunto de títulos já tentados (e não
+// resolvidos pelo servidor) desde cutoff (ISO 8601 UTC; comparação
+// lexicográfica funciona no formato RFC3339).
+func (r *SourcesRepository) AttemptedTitlesSince(ctx context.Context, cutoff string) (map[string]bool, error) {
+	rows, err := r.db.QueryContext(ctx,
+		"SELECT normalized_title FROM resolve_attempts WHERE attempted_at >= ?", cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out[t] = true
+	}
+	return out, rows.Err()
+}
+
+// MarkResolveAttempted registra (upsert) títulos que o servidor respondeu
+// como não-resolvidos, para o cache negativo local do sincronizador.
+func (r *SourcesRepository) MarkResolveAttempted(ctx context.Context, titles []string, attemptedAt string) error {
+	if len(titles) == 0 {
+		return nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO resolve_attempts(normalized_title, attempted_at) VALUES (?, ?)
+		ON CONFLICT(normalized_title) DO UPDATE SET attempted_at = excluded.attempted_at`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, t := range titles {
+		if _, err := stmt.ExecContext(ctx, t, attemptedAt); err != nil {
+			return fmt.Errorf("repository: registrar tentativa de resolução %q: %w", t, err)
+		}
+	}
+	return tx.Commit()
+}
+
 // SetAppIDByNormalizedTitle vincula todos os itens de um título normalizado.
 func (r *SourcesRepository) SetAppIDByNormalizedTitle(ctx context.Context, normalizedTitle string, steamAppID int64) (int64, error) {
 	res, err := r.db.ExecContext(ctx,

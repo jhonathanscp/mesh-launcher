@@ -402,6 +402,7 @@ type ServerMirror struct {
 	ETag          string  `json:"etag"`
 	Enabled       bool    `json:"enabled"`
 	SourceID      string  `json:"source_id,omitempty"`
+	LocalItems    int     `json:"local_items_count"`
 }
 
 // ListServerMirrors lista as fontes espelhadas disponíveis no servidor
@@ -443,6 +444,7 @@ func (a *App) ListServerMirrors() ([]ServerMirror, error) {
 		if local, ok := byURL[strings.TrimRight(mirrorURL, "/")]; ok {
 			entry.Enabled = local.Enabled
 			entry.SourceID = local.ID
+			entry.LocalItems = local.ItemsCount
 		}
 		out = append(out, entry)
 	}

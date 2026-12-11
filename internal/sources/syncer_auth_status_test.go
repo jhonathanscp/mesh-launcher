@@ -217,6 +217,9 @@ func TestSyncAllSingleFlightAndStatusLifecycle(t *testing.T) {
 	if !st.Running || !st.SyncingAll || st.TotalSources != 1 {
 		t.Fatalf("status durante sync = %+v, want running syncing_all total=1", st)
 	}
+	if st.PendingTitles != 2 || st.ResolvedTitles != 0 {
+		t.Errorf("progresso por título durante o resolve = pending %d resolved %d, want 2/0", st.PendingTitles, st.ResolvedTitles)
+	}
 
 	// Sincronizar fonte avulsa durante o SyncAll: recusado na hora.
 	if _, err := syncer.SyncSourceByID(ctx, src.ID); !errors.Is(err, sources.ErrSyncAlreadyRunning) {
@@ -326,6 +329,50 @@ func TestResolvePendingAuthErrorAbortsImmediately(t *testing.T) {
 	}
 	if st := syncer.Status(); st.Running {
 		t.Errorf("status após aborto por auth = %+v, want running=false", st)
+	}
+}
+
+// unresolvedResolver responde 200 com tudo não-resolvido (cache negativo).
+type unresolvedResolver struct {
+	calls atomic.Int32
+}
+
+func (u *unresolvedResolver) ResolveTitles(_ context.Context, titles []string) (*serverclient.ResolveResponse, error) {
+	u.calls.Add(1)
+	return &serverclient.ResolveResponse{Resolved: map[string]serverclient.ResolvedGame{}, Unresolved: titles}, nil
+}
+
+func TestResolveNegativeCacheSkipsUnresolvedTitles(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	sourcesRepo := repository.NewSources(db)
+	catalogRepo := repository.NewCatalog(db)
+	resolver := &unresolvedResolver{}
+
+	srv := hydraServer(t, 3)
+	src := &repository.Source{Name: "Fonte Teste", URL: srv.URL, Enabled: true}
+	if err := sourcesRepo.Create(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+
+	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, resolver)
+	if _, err := syncer.SyncSource(ctx, src); err != nil {
+		t.Fatalf("primeiro sync: %v", err)
+	}
+	if calls := resolver.calls.Load(); calls != 1 {
+		t.Fatalf("resolver após 1º sync = %d chamadas, want 1", calls)
+	}
+
+	// Segundo sync (outro processo abriria de novo): títulos sem match já
+	// tentados dentro do TTL não são reenviados ao servidor.
+	if _, err := syncer.SyncSource(ctx, src); err != nil {
+		t.Fatalf("segundo sync: %v", err)
+	}
+	if calls := resolver.calls.Load(); calls != 1 {
+		t.Errorf("resolver após 2º sync = %d chamadas, want 1 (cache negativo local)", calls)
+	}
+	if n := countRows(t, db, "SELECT COUNT(*) FROM resolve_attempts"); n != 3 {
+		t.Errorf("resolve_attempts = %d, want 3 títulos registrados", n)
 	}
 }
 

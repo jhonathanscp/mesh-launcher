@@ -112,20 +112,22 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
     }
   }, [refreshTick, load, loadServerMirrors]);
 
-  const totalItems = sources.reduce((acc, source) => acc + source.items_count, 0);
-
   // Fontes do próprio servidor aparecem SOMENTE na seção do servidor.
   const serverURLs = new Set(serverMirrors.map((m) => m.mirror_url.replace(/\/$/, "").toLowerCase()));
   const manualSources = sources.filter((s) => !serverURLs.has(s.url.replace(/\/$/, "").toLowerCase()));
+  const manualItems = manualSources.reduce((acc, source) => acc + source.items_count, 0);
 
   const statusRunning = syncStatus?.running ?? false;
   const anySyncing = statusRunning || syncingAll || Object.values(syncing).some(Boolean);
   const isSyncingSource = (id: string) =>
     Boolean(syncing[id]) || (statusRunning && syncStatus?.current_source_id === id);
+  const titlesTotal = syncStatus ? syncStatus.resolved_titles + syncStatus.pending_titles : 0;
   const syncAllLabel = statusRunning
-    ? syncStatus?.syncing_all && (syncStatus.total_sources ?? 0) > 0
-      ? `Sincronizando ${syncStatus.completed_sources}/${syncStatus.total_sources}…`
-      : "Sincronizando…"
+    ? titlesTotal > 0
+      ? `Sincronizando ${syncStatus?.resolved_titles}/${titlesTotal} títulos…`
+      : syncStatus?.syncing_all && (syncStatus.total_sources ?? 0) > 0
+        ? `Sincronizando ${syncStatus.completed_sources}/${syncStatus.total_sources}…`
+        : "Sincronizando…"
     : syncingAll
       ? "Sincronizando…"
       : "Sincronizar Tudo";
@@ -342,6 +344,9 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
                   {mirror.last_synced_at
                     ? `Atualizado em ${formatDateTime(mirror.last_synced_at)}`
                     : "Nunca atualizada no servidor"}
+                  {mirror.source_id
+                    ? ` • ${numberPtBR.format(mirror.local_items_count)} itens neste aparelho`
+                    : ""}
                   {toggling ? (mirror.enabled ? " • Ativando…" : " • Desativando…") : ""}
                 </p>
               </article>
@@ -387,7 +392,7 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
             Fontes Personalizadas (Manual / JSON Local) ({manualSources.length})
           </h2>
           <p className="font-mono text-mono-md text-on-surface-variant tabular-nums">
-            {numberPtBR.format(totalItems)} itens indexados
+            {numberPtBR.format(manualItems)} itens indexados
           </p>
         </div>
 

@@ -412,7 +412,8 @@ func TestAppServerMirrorEnableDisableNoDuplicate(t *testing.T) {
 		t.Fatalf("ListServerMirrors = %+v err=%v", mirrors, err)
 	}
 	if mirrors[0].Slug != "fitgirl" || !mirrors[0].Enabled || mirrors[0].SourceID != saved.ID ||
-		mirrors[0].MirrorURL != mirrorURL || mirrors[0].ItemCount != 7 || mirrors[0].LastSyncedAt == nil {
+		mirrors[0].MirrorURL != mirrorURL || mirrors[0].ItemCount != 7 || mirrors[0].LastSyncedAt == nil ||
+		mirrors[0].LocalItems < 1 {
 		t.Errorf("espelho listado inesperado: %+v", mirrors[0])
 	}
 

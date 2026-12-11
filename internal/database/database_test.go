@@ -42,6 +42,7 @@ func TestMigrateCreatesSchemaIdempotently(t *testing.T) {
 	for _, table := range []string{
 		"sources", "source_items", "source_items_fts",
 		"catalog_cache", "library_games", "downloads", "schema_migrations",
+		"resolve_attempts",
 	} {
 		if !tableExists(t, db, table) {
 			t.Errorf("tabela %q não criada", table)
@@ -61,8 +62,8 @@ func TestMigrateCreatesSchemaIdempotently(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 {
-		t.Errorf("schema_migrations com %d registros, want 1", count)
+	if count != 2 {
+		t.Errorf("schema_migrations com %d registros, want 2 (000001 + 000002)", count)
 	}
 
 	// WAL deve estar ativo no arquivo.

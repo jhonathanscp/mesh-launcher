@@ -25,7 +25,13 @@ const (
 	// resolveBatchTimeout envelopa CADA lote de POST /catalog/resolve: sem
 	// teto por lote, uma resposta travada do servidor mantinha a promise do
 	// Wails pendente para sempre (spinner infinito na tela de Fontes).
-	resolveBatchTimeout = 180 * time.Second
+	// 300s porque um lote frio de 50 títulos (Steam com espaçamento de
+	// 1,5s no servidor) legitimamente demora minutos.
+	resolveBatchTimeout = 300 * time.Second
+	// resolveAttemptTTL é a janela do cache negativo local: títulos que o
+	// servidor já respondeu como não-resolvidos não são reenviados dentro
+	// dela (evita re-resolver milhares de títulos a cada abertura).
+	resolveAttemptTTL = 7 * 24 * time.Hour
 )
 
 // Eventos de sincronização emitidos pelo Syncer via EventEmitter (a UI só
@@ -84,9 +90,14 @@ type SyncStatus struct {
 	ItemsCount        int    `json:"items_count"`
 	Resolved          int    `json:"resolved"`
 	Unresolved        int    `json:"unresolved"`
-	LastError         string `json:"last_error,omitempty"`
-	StartedAt         string `json:"started_at,omitempty"`
-	FinishedAt        string `json:"finished_at,omitempty"`
+	// PendingTitles/ResolvedTitles: progresso da resolução da fonte atual
+	// (títulos restantes / já resolvidos nesta passada), para a UI mostrar
+	// contagem real em vez de um spinner sem fim aparente.
+	PendingTitles  int    `json:"pending_titles"`
+	ResolvedTitles int    `json:"resolved_titles"`
+	LastError      string `json:"last_error,omitempty"`
+	StartedAt      string `json:"started_at,omitempty"`
+	FinishedAt     string `json:"finished_at,omitempty"`
 }
 
 // TitleResolver é a fatia do serverclient usada pelo sincronizador.
@@ -135,6 +146,8 @@ type Syncer struct {
 	lastItems        int
 	lastResolved     int
 	lastUnresolved   int
+	pendingTitles    int
+	resolvedTitles   int
 	lastError        string
 	startedAt        time.Time
 	finishedAt       time.Time
@@ -200,6 +213,8 @@ func (s *Syncer) Status() SyncStatus {
 		ItemsCount:        s.lastItems,
 		Resolved:          s.lastResolved,
 		Unresolved:        s.lastUnresolved,
+		PendingTitles:     s.pendingTitles,
+		ResolvedTitles:    s.resolvedTitles,
 		LastError:         s.lastError,
 	}
 	if !s.startedAt.IsZero() {
@@ -252,6 +267,7 @@ func (s *Syncer) tryStartRun(kind, sourceID, sourceName string, total int) (chan
 	s.completedSources = 0
 	s.totalSources = total
 	s.lastItems, s.lastResolved, s.lastUnresolved = 0, 0, 0
+	s.pendingTitles, s.resolvedTitles = 0, 0
 	s.lastError = ""
 	s.startedAt = time.Now().UTC()
 	s.finishedAt = time.Time{}
@@ -308,6 +324,14 @@ func (s *Syncer) incCompleted() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.completedSources++
+}
+
+// noteResolveProgress atualiza o progresso por título da passada atual.
+func (s *Syncer) noteResolveProgress(pendingRemaining, resolved int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pendingTitles = pendingRemaining
+	s.resolvedTitles = resolved
 }
 
 func (s *Syncer) noteResult(res *SyncResult) {
@@ -847,18 +871,40 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 		misses = append(misses, title)
 	}
 
+	// Cache negativo local (TTL): títulos que o servidor já respondeu como
+	// não-resolvidos dentro da janela não são reenviados — sem isto, toda
+	// abertura re-resolvia milhares de títulos sem match, parecendo um sync
+	// infinito. Falhas de transporte/lote NÃO entram aqui (serão retentadas).
+	cutoff := time.Now().UTC().Add(-resolveAttemptTTL).Format(time.RFC3339)
+	attempted, err := s.sources.AttemptedTitlesSince(ctx, cutoff)
+	if err != nil {
+		return err
+	}
+	if len(attempted) > 0 {
+		kept := make([]string, 0, len(misses))
+		for _, title := range misses {
+			if !attempted[title] {
+				kept = append(kept, title)
+			}
+		}
+		result.Unresolved += len(misses) - len(kept)
+		misses = kept
+	}
+
 	if len(misses) == 0 || s.resolver == nil {
 		result.Unresolved += len(misses)
 		return nil
 	}
 
-	emitProgress := func() {
+	emitProgress := func(remaining int) {
+		resolvedSoFar := result.CacheHits + result.Resolved
+		s.noteResolveProgress(remaining, resolvedSoFar)
 		ev := s.currentEvent("resolving")
-		ev.PendingTitles = len(misses)
-		ev.ResolvedTitles = result.CacheHits + result.Resolved
+		ev.PendingTitles = remaining
+		ev.ResolvedTitles = resolvedSoFar
 		s.emit(EventSyncProgress, ev)
 	}
-	emitProgress()
+	emitProgress(len(misses))
 
 	totalBatches := (len(misses) + batchSize - 1) / batchSize
 	failedBatches := 0
@@ -877,7 +923,7 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 			if serverclient.IsAuthError(err) {
 				// Sessão expirada/revogada: insistir nos lotes restantes
 				// só repetiria o mesmo 401 — interromper já, com o erro
-				//-classificado para a UI voltar ao login.
+				// classificado para a UI voltar ao login.
 				result.Unresolved += len(batch) + (len(misses) - end)
 				return fmt.Errorf("sources: resolução de títulos interrompida por sessão inválida no mesh-server: %w", err)
 			}
@@ -896,14 +942,17 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 					return fmt.Errorf("sources: falha parcial na resolução de títulos no mesh-server: %d de %d lote(s) falharam (primeiro erro: %w); contexto encerrado (%v)", failedBatches, totalBatches, firstResolveErr, ctx.Err())
 				}
 			}
+			emitProgress(len(misses) - end)
 			continue
 		}
 
 		games := make([]repository.CatalogGame, 0, len(resp.Resolved))
+		notResolved := []string{}
 		for _, normalized := range batch {
 			resolved, ok := resp.Resolved[normalized]
 			if !ok {
 				result.Unresolved++
+				notResolved = append(notResolved, normalized)
 				continue
 			}
 			games = append(games, catalogGameFromResolved(resolved))
@@ -917,7 +966,13 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 				return err
 			}
 		}
-		emitProgress()
+		if len(notResolved) > 0 {
+			attemptedAt := time.Now().UTC().Format(time.RFC3339)
+			if err := s.sources.MarkResolveAttempted(ctx, notResolved, attemptedAt); err != nil {
+				return err
+			}
+		}
+		emitProgress(len(misses) - end)
 	}
 	if failedBatches > 0 {
 		// Apenas o resumo vai para last_error (via markError no chamador);

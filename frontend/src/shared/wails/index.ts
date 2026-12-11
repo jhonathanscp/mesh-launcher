@@ -68,6 +68,8 @@ export interface SyncStatus {
   items_count: number;
   resolved: number;
   unresolved: number;
+  pending_titles: number;
+  resolved_titles: number;
   last_error?: string;
   started_at?: string;
   finished_at?: string;
@@ -105,6 +107,7 @@ export interface ServerMirror {
   etag: string;
   enabled: boolean;
   source_id?: string;
+  local_items_count: number;
 }
 
 /** Estado da sessão para o auth gate (binding GetSessionStatus). */

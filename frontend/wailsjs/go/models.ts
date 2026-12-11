@@ -107,6 +107,7 @@ export namespace main {
 	    etag: string;
 	    enabled: boolean;
 	    source_id?: string;
+	    local_items_count: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new ServerMirror(source);
@@ -126,6 +127,7 @@ export namespace main {
 	        this.etag = source["etag"];
 	        this.enabled = source["enabled"];
 	        this.source_id = source["source_id"];
+	        this.local_items_count = source["local_items_count"];
 	    }
 	}
 	export class SessionStatus {
@@ -652,6 +654,8 @@ export namespace sources {
 	    items_count: number;
 	    resolved: number;
 	    unresolved: number;
+	    pending_titles: number;
+	    resolved_titles: number;
 	    last_error?: string;
 	    started_at?: string;
 	    finished_at?: string;
@@ -672,6 +676,8 @@ export namespace sources {
 	        this.items_count = source["items_count"];
 	        this.resolved = source["resolved"];
 	        this.unresolved = source["unresolved"];
+	        this.pending_titles = source["pending_titles"];
+	        this.resolved_titles = source["resolved_titles"];
 	        this.last_error = source["last_error"];
 	        this.started_at = source["started_at"];
 	        this.finished_at = source["finished_at"];

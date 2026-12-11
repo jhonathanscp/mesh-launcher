@@ -468,3 +468,19 @@ export function onDownloadsCompleted(callback: (progress: DownloadProgress) => v
     callback(data as DownloadProgress);
   });
 }
+
+// --- Eventos (fontes atrás do Cloudflare) ---
+export const SOURCES_BROWSER_STATUS_EVENT = "sources:browser-status";
+
+/** Status da janela de verificação Cloudflare aberta pelo WebView2. */
+export interface SourceBrowserStatus {
+  phase: "challenge" | "done" | "error";
+  url: string;
+}
+
+/** Inscreve em `sources:browser-status`. Retorna a função de cleanup. */
+export function onSourceBrowserStatus(callback: (status: SourceBrowserStatus) => void): () => void {
+  return onWailsEvent(SOURCES_BROWSER_STATUS_EVENT, (data) => {
+    callback(data as SourceBrowserStatus);
+  });
+}

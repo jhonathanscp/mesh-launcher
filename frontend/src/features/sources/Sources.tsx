@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, FileJson2, Link2, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { AlertTriangle, FileJson2, Link2, Plus, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
 import {
   addSource,
   importLocalSource,
   listSources,
+  onSourceBrowserStatus,
   removeSource,
   selectJSONFile,
   syncAllSources,
@@ -35,6 +36,7 @@ export function Sources() {
   const [adding, setAdding] = useState(false);
   const [syncing, setSyncing] = useState<Record<string, boolean>>({});
   const [syncingAll, setSyncingAll] = useState(false);
+  const [browserStatus, setBrowserStatus] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -51,6 +53,19 @@ export function Sources() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // A janela WebView2 de verificação do Cloudflare emite progresso da
+  // sincronização (aguardando desafio, concluído ou erro).
+  useEffect(() => {
+    const offStatus = onSourceBrowserStatus((status) => {
+      if (status.phase === "challenge") {
+        setBrowserStatus(status.url);
+      } else {
+        setBrowserStatus(null);
+      }
+    });
+    return offStatus;
+  }, []);
 
   const totalItems = sources.reduce((acc, source) => acc + source.items_count, 0);
 
@@ -99,6 +114,7 @@ export function Sources() {
 
   const handleSync = async (source: Source) => {
     setSyncing((prev) => ({ ...prev, [source.id]: true }));
+    setBrowserStatus(null);
     setNotice(null);
     setError(null);
     try {
@@ -110,12 +126,14 @@ export function Sources() {
       setError(errorMessage(err));
     } finally {
       setSyncing((prev) => ({ ...prev, [source.id]: false }));
+      setBrowserStatus(null);
       await load();
     }
   };
 
   const handleSyncAll = async () => {
     setSyncingAll(true);
+    setBrowserStatus(null);
     setNotice(null);
     setError(null);
     try {
@@ -126,6 +144,7 @@ export function Sources() {
       setError(errorMessage(err));
     } finally {
       setSyncingAll(false);
+      setBrowserStatus(null);
       await load();
     }
   };
@@ -200,6 +219,26 @@ export function Sources() {
       {error && (
         <p className="rounded-control border border-error/40 bg-error/10 px-gutter-lg py-gutter-md text-body-md text-error">
           {error}
+        </p>
+      )}
+
+      {browserStatus && (
+        <p
+          className="flex items-start gap-gutter-sm rounded-control border border-secondary/40 bg-secondary/10 px-gutter-lg py-gutter-md text-body-md text-secondary-soft"
+          role="status"
+        >
+          <ShieldAlert size={18} className="mt-0.5 shrink-0" />
+          <span>
+            <strong>Verificação do Cloudflare necessária:</strong> conclua o desafio na janela
+            “Verificação da fonte — Mesh” que foi aberta
+            {browserStatus ? (
+              <>
+                {" "}
+                para <span className="font-mono text-mono-md">{browserStatus}</span>
+              </>
+            ) : null}
+            . A sincronização continuará automaticamente assim que o JSON da fonte for validado.
+          </span>
         </p>
       )}
 

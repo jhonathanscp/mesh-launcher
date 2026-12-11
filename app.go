@@ -38,7 +38,6 @@ type App struct {
 	library   *repository.LibraryRepository
 
 	syncer          *sources.Syncer
-	browserFetcher  sources.BrowserFetcher
 	torrentProvider downloader.DownloadProvider
 
 	// Rota corrente reportada pelo frontend (para descarregar/restaurar a UI).
@@ -119,28 +118,6 @@ func (a *App) startup(ctx context.Context) {
 
 	a.syncer = sources.NewSyncer(a.sources, a.catalog, a.client)
 
-	// Navegador embutido (WebView2 no Windows) para fontes atrás de
-	// Managed Challenge do Cloudflare: a captura do JSON acontece dentro
-	// do Chromium, com UserDataFolder persistente para reaproveitar
-	// cookies/clearance entre sincronizações. O status ("challenge",
-	// "done", "error") é emitido para a tela de Fontes.
-	if userCfgDir, err := os.UserConfigDir(); err == nil {
-		folder := filepath.Join(userCfgDir, "mesh", "webview2-sources")
-		bf := newBrowserFetcher(folder, func(phase, rawURL string) {
-			if a.ctx == nil {
-				return
-			}
-			runtime.EventsEmit(a.ctx, "sources:browser-status", map[string]any{
-				"phase": phase,
-				"url":   rawURL,
-			})
-		})
-		a.browserFetcher = bf
-		a.syncer.SetBrowserFetcher(bf)
-	} else {
-		log.Printf("mesh-launcher: diretório do usuário para o WebView2: %v", err)
-	}
-
 	provider := downloader.NewTorrentProvider(a.downloads, cfgMgr, eventEmitter{ctx: ctx})
 	a.torrentProvider = provider
 	if err := provider.Start(ctx); err != nil {
@@ -159,11 +136,6 @@ func (a *App) shutdown(ctx context.Context) {
 // OnShutdown do Wails e pelo item "Sair" da bandeja).
 func (a *App) closeResources() {
 	a.shutdownOnce.Do(func() {
-		if a.browserFetcher != nil {
-			if closer, ok := a.browserFetcher.(interface{ Close() }); ok {
-				closer.Close()
-			}
-		}
 		if a.torrentProvider != nil {
 			_ = a.torrentProvider.Close()
 		}

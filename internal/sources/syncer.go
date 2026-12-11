@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,9 +49,6 @@ type Syncer struct {
 	// utlsClient é o override da tentativa 2 usado em testes;
 	// em produção fica nil e o cliente utls real é montado sob demanda.
 	utlsClient *http.Client
-	// browser é a tentativa final via navegador embutido (WebView2),
-	// injetada pelo app.go; nil em testes que não exercitam o caminho.
-	browser BrowserFetcher
 }
 
 func NewSyncer(sources *repository.SourcesRepository, catalog *repository.CatalogRepository, resolver TitleResolver) *Syncer {
@@ -192,15 +188,10 @@ func (s *Syncer) markError(ctx context.Context, sourceID string, err error) {
 	_ = s.sources.MarkSyncError(bg, sourceID, err.Error())
 }
 
-// fetchSourceBytes baixa o JSON da fonte respeitando timeout de 30s por
-// tentativa HTTP e o limite de 50 MB. Cadeia de tentativas para fontes
-// HTTPS barradas com 403:
-//  1. HTTP/2 do Go com headers de navegador;
-//  2. fallback uTLS com fingerprint Chrome (pulado quando a tentativa 1
-//     já classificou um Managed Challenge — insistir só repetiria o
-//     desafio sem executar JavaScript);
-//  3. navegador embutido WebView2 (BrowserFetcher), que conclui o
-//     desafio dentro do Chromium e captura o JSON do DOM.
+// fetchSourceBytes baixa o JSON da fonte respeitando timeout de 30s e o
+// limite de 50 MB. Tentativa 1: HTTP/2 com headers de navegador. Se a
+// fonte HTTPS responder 403 (Cloudflare bloqueando o fingerprint/TLS),
+// tenta automaticamente o fallback com fingerprint Chrome via utls.
 func (s *Syncer) fetchSourceBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	client := s.httpClient
 	if client == nil {
@@ -208,99 +199,33 @@ func (s *Syncer) fetchSourceBytes(ctx context.Context, rawURL string) ([]byte, e
 	}
 
 	attemptCtx, cancel := context.WithTimeout(ctx, fetchTimeout)
-	first, err := s.doFetch(attemptCtx, client, rawURL)
+	data, status, err := s.doFetch(attemptCtx, client, rawURL)
 	cancel()
-	if err == nil && first.status == http.StatusOK {
-		return first.data, nil
+	if err == nil && status == http.StatusOK {
+		return data, nil
 	}
-	logFetchResult(rawURL, "tentativa inicial", first, err)
+
+	if status == http.StatusForbidden && isHTTPSURL(rawURL) {
+		fallback, ferr := s.fallbackClient()
+		if ferr == nil {
+			fctx, fcancel := context.WithTimeout(ctx, fetchTimeout)
+			fdata, fstatus, ferr2 := s.doFetch(fctx, fallback, rawURL)
+			fcancel()
+			if ferr2 == nil && fstatus == http.StatusOK {
+				return fdata, nil
+			}
+			if ferr2 != nil {
+				return nil, fmt.Errorf("sources: fonte %s: HTTP 403 na tentativa com navegador e fallback utls falhou: %w", rawURL, ferr2)
+			}
+			return nil, fmt.Errorf("sources: fonte %s respondeu HTTP %d (após 403 na tentativa inicial)", rawURL, fstatus)
+		}
+		return nil, fmt.Errorf("sources: fonte %s respondeu HTTP 403 e o fallback utls não pôde ser montado: %w", rawURL, ferr)
+	}
+
 	if err != nil {
 		return nil, err
 	}
-
-	if first.status == http.StatusForbidden && isHTTPSURL(rawURL) {
-		last := first
-		var utlsErr error
-		if !first.challenge {
-			fallback, ferr := s.fallbackClient()
-			if ferr != nil {
-				utlsErr = ferr
-			} else {
-				fctx, fcancel := context.WithTimeout(ctx, fetchTimeout)
-				second, ferr2 := s.doFetch(fctx, fallback, rawURL)
-				fcancel()
-				logFetchResult(rawURL, "fallback utls", second, ferr2)
-				if ferr2 == nil && second.status == http.StatusOK {
-					return second.data, nil
-				}
-				if ferr2 != nil {
-					utlsErr = ferr2
-				} else {
-					last = second
-				}
-			}
-		}
-
-		if s.browser != nil {
-			data, berr := s.fetchViaBrowser(ctx, rawURL)
-			if berr == nil {
-				return data, nil
-			}
-			browserErr := berr
-			if utlsErr != nil {
-				browserErr = fmt.Errorf("%w; navegador: %w", utlsErr, berr)
-			}
-			if last.challenge {
-				return nil, &CloudflareChallengeError{
-					URL: rawURL, Ray: last.cfRay, Mitigated: last.cfMitigated,
-					ContentType: last.contentType, BrowserErr: browserErr,
-				}
-			}
-			return nil, fmt.Errorf("sources: fonte %s respondeu HTTP 403%s e a verificação no navegador não concluiu: %w",
-				rawURL, raySuffix(last.cfRay), browserErr)
-		}
-
-		if utlsErr != nil && !first.challenge {
-			return nil, fmt.Errorf("sources: fonte %s: HTTP 403 na tentativa com navegador e fallback utls falhou: %w", rawURL, utlsErr)
-		}
-		if last.challenge {
-			return nil, &CloudflareChallengeError{
-				URL: rawURL, Ray: last.cfRay, Mitigated: last.cfMitigated,
-				ContentType: last.contentType,
-			}
-		}
-		return nil, fmt.Errorf("sources: fonte %s respondeu HTTP %d (após 403 na tentativa inicial)", rawURL, last.status)
-	}
-
-	return nil, fmt.Errorf("sources: fonte %s respondeu HTTP %d", rawURL, first.status)
-}
-
-// fetchViaBrowser executa a tentativa final no navegador embutido,
-// respeitando o teto de 50 MB e o orçamento de browserFetchTimeout.
-func (s *Syncer) fetchViaBrowser(ctx context.Context, rawURL string) ([]byte, error) {
-	bctx, cancel := context.WithTimeout(ctx, browserFetchTimeout)
-	data, err := s.browser.FetchInBrowser(bctx, rawURL)
-	cancel()
-	if err != nil {
-		log.Printf("sources: verificação no navegador para %s falhou: %v", rawURL, err)
-		return nil, err
-	}
-	if len(data) > maxSourceBytes {
-		return nil, fmt.Errorf("sources: fonte %s excede o limite de 50 MB", rawURL)
-	}
-	return data, nil
-}
-
-// logFetchResult registra no launcher.log o diagnóstico de cada tentativa
-// HTTP (status, Content-Type, Cf-Mitigated, CF-Ray e classificação do
-// desafio), preservando no log o que a UI resume em last_error.
-func logFetchResult(rawURL, attempt string, r fetchResult, err error) {
-	if err != nil {
-		log.Printf("sources: %s baixar %s: %v", attempt, rawURL, err)
-		return
-	}
-	log.Printf("sources: %s %s -> HTTP %d content-type=%q cf-mitigated=%q cf-ray=%q server=%q challenge=%v",
-		attempt, rawURL, r.status, r.contentType, r.cfMitigated, r.cfRay, r.server, r.challenge)
+	return nil, fmt.Errorf("sources: fonte %s respondeu HTTP %d", rawURL, status)
 }
 
 func isFileURL(rawURL string) bool {
@@ -353,81 +278,39 @@ func (s *Syncer) fallbackClient() (*http.Client, error) {
 	return newUTLSHTTPClient()
 }
 
-// fetchResult resume uma resposta HTTP de fonte preservando os cabeçalhos
-// diagnósticos do Cloudflare (Cf-Mitigated, CF-Ray, Content-Type, Server)
-// e um trecho inicial do corpo para classificar desafios.
-type fetchResult struct {
-	data        []byte
-	status      int
-	contentType string
-	cfMitigated string
-	cfRay       string
-	server      string
-	snippet     string
-	challenge   bool
-}
-
-// detectCloudflareChallenge reconhece a página de Managed Challenge:
-// header Cf-Mitigated ou marcadores do HTML de desafio (_cf_chl_opt,
-// "Just a moment...", assets de challenges.cloudflare.com).
-func detectCloudflareChallenge(r fetchResult) bool {
-	if strings.EqualFold(strings.TrimSpace(r.cfMitigated), "challenge") {
-		return true
-	}
-	s := r.snippet
-	if strings.Contains(s, "_cf_chl_opt") || strings.Contains(s, "Just a moment") {
-		return true
-	}
-	return strings.EqualFold(r.server, "cloudflare") &&
-		strings.Contains(r.contentType, "text/html") &&
-		strings.Contains(s, "challenges.cloudflare.com")
-}
-
 // doFetch executa um GET com headers de navegador. Em HTTP != 200 devolve
-// o fetchResult diagnóstico (com snippet inicial do corpo); em 200 devolve
-// os bytes (respeitando o teto de 50 MB).
-func (s *Syncer) doFetch(ctx context.Context, client *http.Client, rawURL string) (fetchResult, error) {
+// (nil, status, nil); em 200 devolve os bytes (respeitando o teto de 50 MB).
+func (s *Syncer) doFetch(ctx context.Context, client *http.Client, rawURL string) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return fetchResult{}, err
+		return nil, 0, err
 	}
 	applyBrowserHeaders(req)
 
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return fetchResult{}, ctx.Err()
+			return nil, 0, ctx.Err()
 		}
 		// Trunca o texto do erro de transporte: falhas de parse despejam
 		// frames crus na mensagem (ex.: "malformed HTTP response \x00\x00…"),
 		// o que polui a UI. O log completo continua no launcher.log.
-		return fetchResult{}, fmt.Errorf("sources: baixar fonte %s: %s", rawURL, truncateErrorText(err.Error(), 280))
+		return nil, 0, fmt.Errorf("sources: baixar fonte %s: %s", rawURL, truncateErrorText(err.Error(), 280))
 	}
 	defer resp.Body.Close()
 
-	res := fetchResult{
-		status:      resp.StatusCode,
-		contentType: resp.Header.Get("Content-Type"),
-		cfMitigated: resp.Header.Get("Cf-Mitigated"),
-		cfRay:       resp.Header.Get("CF-RAY"),
-		server:      resp.Header.Get("Server"),
-	}
 	if resp.StatusCode != http.StatusOK {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-		res.snippet = string(snippet)
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-		res.challenge = detectCloudflareChallenge(res)
-		return res, nil
+		return nil, resp.StatusCode, nil
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSourceBytes+1))
 	if err != nil {
-		return res, fmt.Errorf("sources: ler fonte %s: %w", rawURL, err)
+		return nil, resp.StatusCode, fmt.Errorf("sources: ler fonte %s: %w", rawURL, err)
 	}
 	if len(data) > maxSourceBytes {
-		return res, fmt.Errorf("sources: fonte %s excede o limite de 50 MB", rawURL)
+		return nil, resp.StatusCode, fmt.Errorf("sources: fonte %s excede o limite de 50 MB", rawURL)
 	}
-	res.data = data
-	return res, nil
+	return data, resp.StatusCode, nil
 }
 
 // resolvePending vincula títulos sem steam_app_id: primeiro o cache local,
@@ -462,36 +345,14 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 		return nil
 	}
 
-	totalBatches := (len(misses) + batchSize - 1) / batchSize
-	failedBatches := 0
-	var firstErr error
-	batchIndex := 0
 	for start := 0; start < len(misses); start += batchSize {
-		batchIndex++
 		end := min(start+batchSize, len(misses))
 		batch := misses[start:end]
 
 		resp, err := s.resolver.ResolveTitles(ctx, batch)
 		result.ResolverCalls++
 		if err != nil {
-			// Resiliência parcial: um lote falho não aborta os demais.
-			// Registra o erro, aguarda 500ms e continua; cada lote
-			// bem-sucedido é persistido logo em seguida. Ao final, o
-			// resumo vai para last_error via partialResolveError.
-			failedBatches++
-			result.Unresolved += len(batch)
-			if firstErr == nil {
-				firstErr = err
-			}
-			log.Printf("sources: lote %d/%d de títulos falhou ao resolver no mesh-server: %v (aguardando 500ms e continuando)", batchIndex, totalBatches, err)
-			if batchIndex < totalBatches {
-				select {
-				case <-time.After(500 * time.Millisecond):
-				case <-ctx.Done():
-					return &partialResolveError{FailedBatches: failedBatches, TotalBatches: totalBatches, FirstErr: firstErr}
-				}
-			}
-			continue
+			return fmt.Errorf("sources: resolver títulos no mesh-server: %w", err)
 		}
 
 		games := make([]repository.CatalogGame, 0, len(resp.Resolved))
@@ -512,9 +373,6 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 				return err
 			}
 		}
-	}
-	if failedBatches > 0 {
-		return &partialResolveError{FailedBatches: failedBatches, TotalBatches: totalBatches, FirstErr: firstErr}
 	}
 	return nil
 }

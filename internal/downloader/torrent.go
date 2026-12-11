@@ -41,6 +41,11 @@ type TorrentProvider struct {
 	client   *torrent.Client
 	torrents map[string]*torrent.Torrent
 	trackers map[string]*speedTracker
+	// storages cacheia UMA storage.ClientImpl por diretório: múltiplas
+	// instâncias de storage.NewFile no mesmo dir disputam o bolt.db de
+	// piece-completion (timeout em toda restauração). Compartilhar a
+	// instância persiste metadados/completion entre reinícios.
+	storages map[string]storage.ClientImpl
 
 	started bool
 	closed  bool
@@ -68,6 +73,7 @@ func NewTorrentProvider(repo *repository.DownloadsRepository, cfg *config.Manage
 		emitter:  emitter,
 		torrents: map[string]*torrent.Torrent{},
 		trackers: map[string]*speedTracker{},
+		storages: map[string]storage.ClientImpl{},
 	}
 	if cfg != nil {
 		c := cfg.Config()
@@ -169,6 +175,7 @@ func (p *TorrentProvider) buildClientConfig() (*torrent.ClientConfig, error) {
 				return nil, fmt.Errorf("downloader: criar diretório de downloads %s: %w", dir, err)
 			}
 			cfg.DataDir = dir
+			cfg.DefaultStorage = p.storageForDir(dir)
 		}
 	}
 	// Transporte completo e compatível: TCP+uTP, DHT e PEX ligados (sem eles
@@ -222,7 +229,7 @@ func (p *TorrentProvider) addToClient(rec *repository.Download) (*torrent.Torren
 	}
 	if rec.SaveDir != "" {
 		_ = os.MkdirAll(rec.SaveDir, 0o755)
-		spec.Storage = storage.NewFile(rec.SaveDir)
+		spec.Storage = p.storageForDir(rec.SaveDir)
 	}
 	if rec.Title != "" {
 		spec.DisplayName = rec.Title
@@ -234,6 +241,28 @@ func (p *TorrentProvider) addToClient(rec *repository.Download) (*torrent.Torren
 	}
 	p.applyLimitsToTorrent(t)
 	return t, nil
+}
+
+// storageForDir devolve a MESMA storage.ClientImpl para o mesmo diretório
+// (uma por pasta): várias instâncias de NewFile no mesmo dir disputam o
+// bolt.db de piece-completion (timeout a cada restauração) e perdem o
+// cache de metadados/completion entre reinícios.
+func (p *TorrentProvider) storageForDir(dir string) storage.ClientImpl {
+	key := dir
+	if abs, err := filepath.Abs(dir); err == nil {
+		key = abs
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.storages == nil {
+		p.storages = map[string]storage.ClientImpl{}
+	}
+	if existing, ok := p.storages[key]; ok {
+		return existing
+	}
+	created := storage.NewFile(dir)
+	p.storages[key] = created
+	return created
 }
 
 func (p *TorrentProvider) applyLimitsToTorrent(t *torrent.Torrent) {
@@ -350,8 +379,10 @@ func kbpsToLimiter(kbps int) *rate.Limiter {
 		// cfg.UploadRateLimiter.Burst() sem checar nil em
 		// setRateLimiterBursts() durante NewClient — limiter nil
 		// causa panic (nil dereference) na inicialização no Windows.
-		// rate.Inf é o "ilimitado" seguro para a lib.
-		return rate.NewLimiter(rate.Inf, 0)
+		// E o burst NÃO pode ser 0: burst 0 trava handshakes/leitura de
+		// metadados (peers são descobertos mas nenhum conecta — reproduzido:
+		// active=0 para sempre). Ilimitado = Inf com burst gigante.
+		return rate.NewLimiter(rate.Inf, 1<<30)
 	}
 	bps := int64(kbps) * 1000 // 1 KB/s = 1000 B/s nas configurações da UI
 	burst := int(bps)
@@ -627,10 +658,26 @@ func (p *TorrentProvider) Close() error {
 		case <-time.After(2 * time.Second):
 		}
 	}
+	var errs []error
 	if client != nil {
-		return errors.Join(client.Close()...)
+		errs = append(errs, client.Close()...)
 	}
-	return nil
+	// Storages fornecidas pelo provider são nossas: fechar após o cliente
+	// (o DefaultStorage do ClientConfig NÃO é fechado pela lib).
+	p.mu.Lock()
+	storages := make([]storage.ClientImpl, 0, len(p.storages))
+	for _, s := range p.storages {
+		storages = append(storages, s)
+	}
+	p.mu.Unlock()
+	for _, s := range storages {
+		if closer, ok := s.(interface{ Close() error }); ok {
+			if err := closer.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (p *TorrentProvider) tickLoop(ctx context.Context, done chan struct{}) {

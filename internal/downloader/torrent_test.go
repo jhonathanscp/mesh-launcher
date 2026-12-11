@@ -12,6 +12,7 @@ import (
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
+	"github.com/anacrolix/torrent/storage"
 	"github.com/jhonathanscp/mesh-launcher/internal/config"
 	"github.com/jhonathanscp/mesh-launcher/internal/database"
 	"github.com/jhonathanscp/mesh-launcher/internal/database/repository"
@@ -309,6 +310,7 @@ func TestBuildClientConfigPolicies(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := NewTorrentProvider(repository.NewDownloads(db), cfgMgr, &fakeEmitter{})
+	defer p.Close() // fecha o storage criado pelo buildClientConfig (bolt.db)
 
 	clientCfg, err := p.buildClientConfig()
 	if err != nil {
@@ -469,6 +471,41 @@ func TestWatchTorrentMetadataPersistsTotalOnInfo(t *testing.T) {
 	}
 	got, _ := repo.GetByInfohash(ctx, hash)
 	t.Fatalf("total persistido = %d (err=%v), want 100 após GotInfo", got.TotalBytes, got.ErrorMessage)
+}
+
+// Regressão: limiter ilimitado com burst 0 travava handshakes (peers
+// descobertos, zero conexões ativas, metadados nunca chegavam).
+func TestKbpsToLimiterUnlimitedHasUsableBurst(t *testing.T) {
+	lim := kbpsToLimiter(0)
+	if lim == nil {
+		t.Fatal("limiter ilimitado não pode ser nil (lib chama Burst() sem checar)")
+	}
+	if lim.Burst() <= 0 {
+		t.Fatalf("burst do limiter ilimitado = %d, want > 0", lim.Burst())
+	}
+	if err := lim.WaitN(context.Background(), 1<<20); err != nil {
+		t.Fatalf("WaitN de 1MiB no limiter ilimitado: %v", err)
+	}
+	limited := kbpsToLimiter(500)
+	if limited.Burst() < 1<<20 {
+		t.Errorf("burst do limiter limitado = %d, want >= 1MiB (maior chunk)", limited.Burst())
+	}
+}
+
+func TestStorageForDirSharesInstance(t *testing.T) {
+	p := &TorrentProvider{storages: map[string]storage.ClientImpl{}}
+	defer p.Close() // libera os bolt/sqlite dos storages de teste
+	dirA := filepath.Join(t.TempDir(), "a")
+	dirB := filepath.Join(t.TempDir(), "b")
+	first := p.storageForDir(dirA)
+	second := p.storageForDir(dirA)
+	if first != second {
+		t.Error("mesmo diretório deveria reutilizar a mesma storage (bolt único)")
+	}
+	other := p.storageForDir(dirB)
+	if first == other {
+		t.Error("diretórios diferentes deveriam ter storages distintas")
+	}
 }
 
 func TestHTTPStubReturnsNotImplemented(t *testing.T) {

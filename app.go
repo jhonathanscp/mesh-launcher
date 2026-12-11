@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"fyne.io/systray"
 	"github.com/jhonathanscp/mesh-launcher/internal/config"
@@ -64,6 +66,7 @@ func (e eventEmitter) Emit(eventName string, data ...any) {
 }
 
 var _ downloader.EventEmitter = eventEmitter{}
+var _ sources.EventEmitter = eventEmitter{}
 
 func (a *App) appCtx() context.Context {
 	if a.ctx != nil {
@@ -116,7 +119,10 @@ func (a *App) startup(ctx context.Context) {
 	a.downloads = repository.NewDownloads(db)
 	a.library = repository.NewLibrary(db)
 
-	a.syncer = sources.NewSyncer(a.sources, a.catalog, a.client)
+	a.syncer = sources.NewSyncer(a.sources, a.catalog, a.client).
+		WithEventEmitter(eventEmitter{ctx: ctx}).
+		WithTokenProvider(a.client)
+	a.syncer.SetServerBaseURL(cfgMgr.Config().ServerURL)
 
 	provider := downloader.NewTorrentProvider(a.downloads, cfgMgr, eventEmitter{ctx: ctx})
 	a.torrentProvider = provider
@@ -125,6 +131,21 @@ func (a *App) startup(ctx context.Context) {
 		log.Printf("mesh-launcher: iniciar motor de downloads: %v", err)
 	} else {
 		log.Printf("motor de downloads iniciado")
+	}
+
+	// Sessão salva validada na abertura -> sincronização automática em
+	// background (a UI nunca espera a rede; o progresso vem por eventos).
+	if a.client.HasSession() {
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("mesh-launcher: panic na sincronização automática inicial: %v", r)
+				}
+			}()
+			if status := a.probeSession(a.appCtx()); status.Validated {
+				a.triggerAutoSync()
+			}
+		}()
 	}
 }
 
@@ -169,6 +190,9 @@ func (a *App) SaveConfig(cfg config.Config) error {
 	}
 	if a.client != nil {
 		a.client.SetBaseURL(cfg.ServerURL)
+	}
+	if a.syncer != nil {
+		a.syncer.SetServerBaseURL(cfg.ServerURL)
 	}
 	if a.torrentProvider != nil {
 		a.torrentProvider.ApplyLimits(cfg.DownloadLimitKBps, cfg.UploadLimitKBps, cfg.MaxConnectionsPerTorrent)
@@ -244,18 +268,32 @@ func (a *App) RemoveSource(id string) error {
 }
 
 // SyncSource sincroniza uma fonte (download local + resolução em lote).
+// Exige sessão autenticada (a resolução de títulos vai ao servidor).
 func (a *App) SyncSource(id string) (sources.SyncResult, error) {
 	if a.syncer == nil {
 		return sources.SyncResult{}, fmt.Errorf("mesh-launcher: sincronizador não inicializado")
 	}
+	if err := a.requireAuth(); err != nil {
+		return sources.SyncResult{SourceID: id}, err
+	}
 	res, err := a.syncer.SyncSourceByID(a.appCtx(), id)
 	if err != nil {
+		_ = a.handleAuthError(err)
 		if res != nil {
 			return *res, err
 		}
 		return sources.SyncResult{SourceID: id}, err
 	}
 	return *res, nil
+}
+
+// GetSyncStatus devolve o estado autoritativo da sincronização (binding de
+// consulta; sobrevive à troca de aba, ao contrário do estado local da UI).
+func (a *App) GetSyncStatus() (sources.SyncStatus, error) {
+	if a.syncer == nil {
+		return sources.SyncStatus{}, nil
+	}
+	return a.syncer.Status(), nil
 }
 
 // SelectJSONFile abre o diálogo nativo para escolher um arquivo de fonte .json.
@@ -281,6 +319,9 @@ func (a *App) ImportLocalSource(name, filePath string) (repository.Source, error
 	}
 	if a.syncer == nil {
 		return repository.Source{}, fmt.Errorf("mesh-launcher: sincronizador não inicializado")
+	}
+	if err := a.requireAuth(); err != nil {
+		return repository.Source{}, err
 	}
 	filePath = strings.TrimSpace(filePath)
 	if filePath == "" {
@@ -319,6 +360,7 @@ func (a *App) ImportLocalSource(name, filePath string) (repository.Source, error
 		return repository.Source{}, err
 	}
 	if _, err := a.syncer.SyncSourceFromBytes(a.appCtx(), src.ID, payload); err != nil {
+		_ = a.handleAuthError(err)
 		// A fonte fica registrada (com last_error); a UI recarrega a lista.
 		return *src, fmt.Errorf("mesh-launcher: importar fonte local: %w", err)
 	}
@@ -329,12 +371,187 @@ func (a *App) ImportLocalSource(name, filePath string) (repository.Source, error
 	return *saved, nil
 }
 
-// SyncAllSources sincroniza todas as fontes habilitadas.
+// SyncAllSources sincroniza todas as fontes habilitadas (single-flight:
+// clique durante uma execução em andamento apenas acompanha o progresso).
 func (a *App) SyncAllSources() ([]sources.SyncResult, error) {
 	if a.syncer == nil {
 		return nil, fmt.Errorf("mesh-launcher: sincronizador não inicializado")
 	}
-	return a.syncer.SyncAll(a.appCtx())
+	if err := a.requireAuth(); err != nil {
+		return nil, err
+	}
+	results, err := a.syncer.SyncAll(a.appCtx())
+	if err != nil {
+		_ = a.handleAuthError(err)
+	}
+	return results, err
+}
+
+// ServerMirror é um espelho disponível no mesh-server enriquecido com o
+// estado local (ativada ou não nesta máquina).
+type ServerMirror struct {
+	ID            string  `json:"id"`
+	Slug          string  `json:"slug"`
+	Name          string  `json:"name"`
+	MirrorPath    string  `json:"mirror_path"`
+	MirrorURL     string  `json:"mirror_url"`
+	LastStatus    string  `json:"last_status"`
+	ItemCount     int     `json:"item_count"`
+	FileSizeBytes int64   `json:"file_size_bytes"`
+	LastSyncedAt  *string `json:"last_synced_at"`
+	ETag          string  `json:"etag"`
+	Enabled       bool    `json:"enabled"`
+	SourceID      string  `json:"source_id,omitempty"`
+}
+
+// ListServerMirrors lista as fontes espelhadas disponíveis no servidor
+// (GET /api/v1/mirrors, autenticado), marcando quais estão ativadas
+// localmente (matching pela URL completa do espelho).
+func (a *App) ListServerMirrors() ([]ServerMirror, error) {
+	if err := a.requireSources(); err != nil {
+		return nil, err
+	}
+	if err := a.requireAuth(); err != nil {
+		return nil, err
+	}
+	mirrors, err := a.client.ListAvailableMirrors(a.appCtx())
+	if err != nil {
+		_ = a.handleAuthError(err)
+		return nil, err
+	}
+	locals, err := a.sources.List(a.appCtx())
+	if err != nil {
+		return nil, err
+	}
+	byURL := make(map[string]repository.Source, len(locals))
+	for _, local := range locals {
+		byURL[strings.TrimRight(local.URL, "/")] = local
+	}
+	base := a.client.BaseURL()
+	out := make([]ServerMirror, 0, len(mirrors))
+	for _, m := range mirrors {
+		mirrorURL := base + m.MirrorPath
+		entry := ServerMirror{
+			ID: m.ID, Slug: m.Slug, Name: m.Name, MirrorPath: m.MirrorPath,
+			MirrorURL: mirrorURL, LastStatus: m.LastStatus, ItemCount: m.ItemCount,
+			FileSizeBytes: m.FileSizeBytes, ETag: m.ETag,
+		}
+		if m.LastSyncedAt != nil {
+			formatted := m.LastSyncedAt.UTC().Format(time.RFC3339)
+			entry.LastSyncedAt = &formatted
+		}
+		if local, ok := byURL[strings.TrimRight(mirrorURL, "/")]; ok {
+			entry.Enabled = local.Enabled
+			entry.SourceID = local.ID
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+// SetServerMirrorEnabled ativa/desativa localmente uma fonte espelhada do
+// servidor. Ativar cria (ou reativa, sem duplicar pela URL) o registro em
+// sources apontando para mirrorURL e dispara a sincronização dessa fonte
+// em background; desativar apenas marca enabled=false no SQLite local.
+func (a *App) SetServerMirrorEnabled(slug, name, mirrorURL string, enabled bool) (repository.Source, error) {
+	if err := a.requireSources(); err != nil {
+		return repository.Source{}, err
+	}
+	if err := a.requireAuth(); err != nil {
+		return repository.Source{}, err
+	}
+	if a.syncer == nil {
+		return repository.Source{}, fmt.Errorf("mesh-launcher: sincronizador não inicializado")
+	}
+	slug = strings.TrimSpace(slug)
+	name = strings.TrimSpace(name)
+	mirrorURL = strings.TrimRight(strings.TrimSpace(mirrorURL), "/")
+	if slug == "" || name == "" || mirrorURL == "" {
+		return repository.Source{}, fmt.Errorf("mesh-launcher: espelho do servidor inválido (slug/nome/URL vazios)")
+	}
+	if !sameServerHost(mirrorURL, a.client.BaseURL()) {
+		return repository.Source{}, fmt.Errorf("mesh-launcher: URL do espelho %q não pertence ao servidor configurado", mirrorURL)
+	}
+
+	existing, err := a.sources.GetByURL(a.appCtx(), mirrorURL)
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return repository.Source{}, err
+	}
+
+	if !enabled {
+		if existing == nil {
+			// Já ausente/desativada: nada a fazer (idempotente).
+			return repository.Source{}, nil
+		}
+		existing.Enabled = false
+		if err := a.sources.Update(a.appCtx(), existing); err != nil {
+			return repository.Source{}, err
+		}
+		return *existing, nil
+	}
+
+	var src repository.Source
+	if existing != nil {
+		src = *existing
+		src.Name = name
+		src.Enabled = true
+		if err := a.sources.Update(a.appCtx(), &src); err != nil {
+			return repository.Source{}, err
+		}
+	} else {
+		src = repository.Source{Name: name, URL: mirrorURL, Enabled: true}
+		if err := a.sources.Create(a.appCtx(), &src); err != nil {
+			return repository.Source{}, err
+		}
+	}
+
+	// Sincroniza a fonte ativada imediatamente, sem bloquear o toggle.
+	savedID := src.ID
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("mesh-launcher: panic ao sincronizar espelho ativado %s: %v", savedID, r)
+			}
+		}()
+		ctx := a.appCtx()
+		_ = a.syncer.WaitForIdle(ctx)
+		if _, serr := a.syncer.SyncSourceByID(ctx, savedID); serr != nil {
+			_ = a.handleAuthError(serr)
+		}
+	}()
+
+	saved, err := a.sources.GetByID(a.appCtx(), src.ID)
+	if err != nil {
+		return src, nil
+	}
+	return *saved, nil
+}
+
+// sameServerHost compara esquema + host efetivo (porta padrão por esquema).
+func sameServerHost(rawURL, baseURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	b, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || b.Host == "" {
+		return false
+	}
+	return urlHostKey(u) == urlHostKey(b)
+}
+
+func urlHostKey(u *url.URL) string {
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
 }
 
 // SearchCatalog busca no catálogo local unificado (FTS5), agrupando
@@ -499,20 +716,131 @@ func (a *App) QuitApp() {
 
 // --- Conta & Autenticação (Etapa 3) ---
 
+// --- Sessão obrigatória (auth gate) ---
+
+// eventAuthSessionExpired é emitido quando o refresh/validação falha por
+// credencial inválida ou revogada (401/403): a UI volta ao login na hora.
+const eventAuthSessionExpired = "auth:session-expired"
+
+// errNotAuthenticated bloqueia chamadas dependentes do servidor sem sessão.
+var errNotAuthenticated = errors.New("mesh-launcher: sessão não autenticada; faça login para continuar")
+
+func (a *App) requireAuth() error {
+	if a.client == nil {
+		return fmt.Errorf("mesh-launcher: cliente do servidor não inicializado")
+	}
+	if !a.client.HasSession() {
+		return errNotAuthenticated
+	}
+	return nil
+}
+
+// handleAuthError: em erro de sessão (401/403), limpa os tokens locais e
+// avisa a UI via EventEmitter para voltar imediatamente à tela de login.
+func (a *App) handleAuthError(err error) error {
+	if err != nil && serverclient.IsAuthError(err) {
+		if a.client != nil {
+			a.client.ClearSession()
+		}
+		a.emitSessionExpired()
+	}
+	return err
+}
+
+func (a *App) emitSessionExpired() {
+	if a.ctx == nil {
+		return
+	}
+	eventEmitter{ctx: a.ctx}.Emit(eventAuthSessionExpired, map[string]string{
+		"message": "Sua sessão expirou ou foi revogada. Faça login novamente para continuar.",
+	})
+}
+
+// SessionStatus é o estado da sessão para o auth gate da UI.
+type SessionStatus struct {
+	Authenticated bool               `json:"authenticated"`
+	Validated     bool               `json:"validated"`
+	User          *serverclient.User `json:"user,omitempty"`
+}
+
+// GetSessionStatus valida a sessão salva (quando há tokens): credencial
+// revogada (401/403) limpa os tokens e retorna authenticated=false; falha
+// de rede preserva a sessão salva (validated=false, modo local-first).
+func (a *App) GetSessionStatus() (SessionStatus, error) {
+	if a.client == nil {
+		return SessionStatus{}, fmt.Errorf("mesh-launcher: cliente do servidor não inicializado")
+	}
+	return a.probeSession(a.appCtx()), nil
+}
+
+func (a *App) probeSession(ctx context.Context) SessionStatus {
+	if a.client == nil || !a.client.HasSession() {
+		return SessionStatus{Authenticated: false}
+	}
+	vctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	user, err := a.client.GetMe(vctx)
+	if err != nil {
+		if serverclient.IsAuthError(err) {
+			_ = a.handleAuthError(err)
+			return SessionStatus{Authenticated: false}
+		}
+		// Offline/timeout: confia nos tokens salvos (não bloqueia o uso local).
+		return SessionStatus{Authenticated: true, Validated: false}
+	}
+	return SessionStatus{Authenticated: true, Validated: true, User: user}
+}
+
+// triggerAutoSync dispara, em background, a atualização da lista de
+// espelhos do servidor + SyncAll (single-flight no Syncer). Nunca bloqueia
+// o chamador (login/cadastro/startup abrem na hora).
+func (a *App) triggerAutoSync() {
+	if a.syncer == nil || a.client == nil || !a.client.HasSession() {
+		return
+	}
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("mesh-launcher: panic na sincronização automática: %v", r)
+			}
+		}()
+		ctx := a.appCtx()
+		if _, err := a.client.ListAvailableMirrors(ctx); err != nil {
+			_ = a.handleAuthError(err)
+			if serverclient.IsAuthError(err) {
+				return
+			}
+		}
+		if _, err := a.syncer.SyncAll(ctx); err != nil {
+			_ = a.handleAuthError(err)
+		}
+	}()
+}
+
 // Login autentica no mesh-server e persiste o par de tokens no config.
+// Em sucesso, dispara a sincronização automática em background.
 func (a *App) Login(login, password string) (*serverclient.AuthResponse, error) {
 	if a.client == nil {
 		return nil, fmt.Errorf("mesh-launcher: cliente do servidor não inicializado")
 	}
-	return a.client.Login(a.appCtx(), login, password)
+	res, err := a.client.Login(a.appCtx(), login, password)
+	if err == nil {
+		a.triggerAutoSync()
+	}
+	return res, err
 }
 
 // Register cria a conta no mesh-server e persiste o par de tokens.
+// Em sucesso (com tokens emitidos), dispara a sincronização automática.
 func (a *App) Register(username, email, password string) (*serverclient.AuthResponse, error) {
 	if a.client == nil {
 		return nil, fmt.Errorf("mesh-launcher: cliente do servidor não inicializado")
 	}
-	return a.client.Register(a.appCtx(), username, email, password)
+	res, err := a.client.Register(a.appCtx(), username, email, password)
+	if err == nil {
+		a.triggerAutoSync()
+	}
+	return res, err
 }
 
 // Logout limpa os tokens persistidos.
@@ -524,24 +852,37 @@ func (a *App) Logout() error {
 }
 
 // GetCurrentUser retorna o usuário da sessão, ou (nil, nil) se deslogado.
+// Erro de sessão (401/403) limpa os tokens e volta a UI ao login.
 func (a *App) GetCurrentUser() (*serverclient.User, error) {
 	if a.client == nil || a.config == nil {
 		return nil, fmt.Errorf("mesh-launcher: sessão não inicializada")
 	}
-	if a.config.AccessToken() == "" {
+	if !a.client.HasSession() {
 		return nil, nil
 	}
-	return a.client.GetMe(a.appCtx())
+	user, err := a.client.GetMe(a.appCtx())
+	if err != nil {
+		_ = a.handleAuthError(err)
+		return nil, err
+	}
+	return user, nil
 }
 
 // --- Catálogo do servidor & Biblioteca local (Etapa 3) ---
 
-// SearchServerCatalog chama GET /api/v1/games no mesh-server.
+// SearchServerCatalog chama GET /api/v1/games no mesh-server (autenticado).
 func (a *App) SearchServerCatalog(query, genre string, limit, offset int) (*serverclient.SearchGamesResponse, error) {
 	if a.client == nil {
 		return nil, fmt.Errorf("mesh-launcher: cliente do servidor não inicializado")
 	}
-	return a.client.SearchGames(a.appCtx(), query, genre, limit, offset)
+	if err := a.requireAuth(); err != nil {
+		return nil, err
+	}
+	res, err := a.client.SearchGames(a.appCtx(), query, genre, limit, offset)
+	if err != nil {
+		_ = a.handleAuthError(err)
+	}
+	return res, err
 }
 
 func (a *App) requireLibrary() error {
@@ -690,7 +1031,14 @@ func (a *App) ListGameCloudSaves(appID int64) (*serverclient.GameSnapshotsRespon
 	if a.client == nil {
 		return nil, fmt.Errorf("mesh-launcher: cliente do servidor não inicializado")
 	}
-	return a.client.GetGameSnapshots(a.appCtx(), appID)
+	if err := a.requireAuth(); err != nil {
+		return nil, err
+	}
+	res, err := a.client.GetGameSnapshots(a.appCtx(), appID)
+	if err != nil {
+		_ = a.handleAuthError(err)
+	}
+	return res, err
 }
 
 // DeleteGameCloudSave exclui um snapshot na nuvem.
@@ -698,7 +1046,14 @@ func (a *App) DeleteGameCloudSave(appID int64, snapshotID string) error {
 	if a.client == nil {
 		return fmt.Errorf("mesh-launcher: cliente do servidor não inicializado")
 	}
-	return a.client.DeleteSnapshot(a.appCtx(), appID, snapshotID)
+	if err := a.requireAuth(); err != nil {
+		return err
+	}
+	err := a.client.DeleteSnapshot(a.appCtx(), appID, snapshotID)
+	if err != nil {
+		_ = a.handleAuthError(err)
+	}
+	return err
 }
 
 // errRunnerEtapa5 é o aviso claro exibido pelos botões que dependem do

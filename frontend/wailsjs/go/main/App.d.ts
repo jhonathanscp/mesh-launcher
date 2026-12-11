@@ -3,9 +3,9 @@
 import {repository} from '../models';
 import {serverclient} from '../models';
 import {config} from '../models';
-import {downloader} from '../models';
 import {main} from '../models';
 import {sources} from '../models';
+import {downloader} from '../models';
 
 export function AddSource(arg1:string,arg2:string):Promise<repository.Source>;
 
@@ -21,6 +21,10 @@ export function GetConfig():Promise<config.Config>;
 
 export function GetCurrentUser():Promise<serverclient.User>;
 
+export function GetSessionStatus():Promise<main.SessionStatus>;
+
+export function GetSyncStatus():Promise<sources.SyncStatus>;
+
 export function HideToTray():Promise<void>;
 
 export function ImportLocalSource(arg1:string,arg2:string):Promise<repository.Source>;
@@ -32,6 +36,8 @@ export function ListDownloads():Promise<Array<downloader.DownloadProgress>>;
 export function ListGameCloudSaves(arg1:number):Promise<serverclient.GameSnapshotsResponse>;
 
 export function ListLibraryGames():Promise<Array<repository.LibraryGame>>;
+
+export function ListServerMirrors():Promise<Array<main.ServerMirror>>;
 
 export function ListSources():Promise<Array<repository.Source>>;
 
@@ -74,6 +80,8 @@ export function SelectExecutableFile():Promise<string>;
 export function SelectJSONFile():Promise<string>;
 
 export function SetCurrentRoute(arg1:string,arg2:string):Promise<void>;
+
+export function SetServerMirrorEnabled(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<repository.Source>;
 
 export function StartMagnetDownload(arg1:string,arg2:string,arg3:any,arg4:string):Promise<string>;
 

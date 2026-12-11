@@ -352,6 +352,17 @@ Todas as tabelas abaixo são criadas na migration inicial `internal/database/mig
 
 ---
 
+### Etapa 7: Login obrigatório (auth gate), catálogo de espelhos do servidor & sync confiável
+
+- [x] **Auth gate na UI:** abertura valida a sessão (`GetSessionStatus`) antes de montar Explorar/Biblioteca/Downloads/Fontes; sem sessão válida (sem token salvo, revogada com `401`/`403` ou após Sair) exibe apenas a tela de Login/Criar Conta (dark Mesh, titlebar frameless ativa, URL do servidor ajustável de forma discreta). Evento `auth:session-expired` (refresh falhou com `401`/`403`) limpa os tokens e volta ao gate imediatamente.
+- [x] **Backend estrito:** bindings dependentes do servidor (`SyncSource`, `SyncAllSources`, importação com resolução, `ListServerMirrors`, `SetServerMirrorEnabled`, busca no servidor, cloud saves) exigem sessão (`requireAuth`); `POST /catalog/resolve` e `GET /games*` do `serverclient` passaram a enviar JWT com auto-refresh.
+- [x] **Correção do “Sincronizar” infinito — causa raiz:** a promise do Wails nunca assentava porque `ResolveTitles` era chamado com o contexto de vida inteira do app e um `http.Client` sem timeout (resposta travada = pendente para sempre), sem eventos de progresso nem consulta de estado, e a conclusão global de títulos a cada fonte amplificava a espera. Correção: timeouts finitos por requisição/lote (cliente do servidor + 180s por lote de resolve), índice O(1) de cache local, eventos `sources:sync-started/progress/finished` via `EventEmitter`, binding `GetSyncStatus()` como fonte autoritativa, single-flight no `Syncer` e término garantido do estado em `defer` (sucesso ou erro) com recarga imediata de contadores na UI.
+- [x] **Catálogo padrão de fontes do servidor:** `ListAvailableMirrors` (`GET /api/v1/mirrors`) + bindings `ListServerMirrors()`/`SetServerMirrorEnabled(slug, name, mirrorURL, enabled)`; ativar cria/reativa a fonte local `{server}/mirrors/{slug}.json` (sem duplicar pela URL) e sincroniza em background; desativar marca `enabled=false`. UI: seção em destaque “Fontes Disponíveis no Servidor” com toggle direto, acima de “Fontes Personalizadas (Manual / JSON Local)” (URLs manuais e importação preservadas; fontes do servidor não duplicam na lista manual).
+- [x] **Download autenticado de espelhos próprios:** com host igual ao `server_url`, o `syncer` anexa `Authorization: Bearer` (lido do `serverclient`) e faz retry único após refresh em `401`; JWT nunca é enviado a domínios de terceiros.
+- [x] **Sync automática + botão “Sincronizar Tudo”:** sessão validada no startup ou login/cadastro recém-concluído dispara `SyncAll` em goroutine (UI abre/entra sem esperar a rede); clique concorrente apenas acompanha a execução única (progresso `Sincronizando 1/3…` na tela de Fontes e indicador discreto na sidebar), sem segunda rotina paralela.
+
+---
+
 ## 7. Definition of Done (DoD) por Etapa
 
 Antes de concluir qualquer etapa no `mesh-launcher`:

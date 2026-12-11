@@ -80,7 +80,9 @@ func newTestApp(t *testing.T, handler http.Handler) *App {
 		downloads: repository.NewDownloads(db),
 		library:   repository.NewLibrary(db),
 	}
-	app.syncer = sources.NewSyncer(app.sources, app.catalog, app.client)
+	app.syncer = sources.NewSyncer(app.sources, app.catalog, app.client).
+		WithTokenProvider(app.client)
+	app.syncer.SetServerBaseURL(srv.URL)
 	return app
 }
 
@@ -114,6 +116,23 @@ func authMux() http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"resolved": resolved, "unresolved": []string{}})
+	})
+	mux.HandleFunc("GET /api/v1/mirrors", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer access-test" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(401)
+			fmt.Fprint(w, `{"error":{"code":"UNAUTHORIZED","message":"token inválido"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"mirrors":[{"id":"m1","slug":"fitgirl","name":"FitGirl Repacks",` +
+			`"mirror_path":"/mirrors/fitgirl.json","last_status":"ok","item_count":7,"file_size_bytes":999,` +
+			`"last_synced_at":"2026-12-10T12:00:00Z","etag":"abc123"}]}`))
+	})
+	mux.HandleFunc("GET /mirrors/fitgirl.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"name":"FitGirl Repacks","downloads":[{"title":"Mirror Game [FitGirl Repack]",` +
+			`"uris":["magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],"uploadDate":"","fileSize":"2 GB"}]}`))
 	})
 	mux.HandleFunc("GET /api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer access-test" {
@@ -242,6 +261,10 @@ func TestAppImportLocalSource(t *testing.T) {
 	app := newTestApp(t, authMux())
 	ctx := context.Background()
 
+	if _, err := app.Login("jogador@exemplo.com", "SenhaForte123!"); err != nil {
+		t.Fatalf("Login (pré-requisito de sessão): %v", err)
+	}
+
 	payload := `{"name":"Fonte Local","downloads":[{"title":"Imported Game [FitGirl Repack]","uris":["magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"uploadDate":"","fileSize":"3 GB"}]}`
 	filePath := filepath.Join(t.TempDir(), "minha-fonte.json")
 	if err := os.WriteFile(filePath, []byte(payload), 0o600); err != nil {
@@ -275,6 +298,154 @@ func TestAppImportLocalSource(t *testing.T) {
 	if _, err := app.ImportLocalSource("", filepath.Join(t.TempDir(), "nao-existe.json")); err == nil {
 		t.Error("arquivo inexistente deveria retornar erro")
 	}
+}
+
+func TestAppAuthGateBlocksWithoutSession(t *testing.T) {
+	app := newTestApp(t, authMux())
+
+	status, err := app.GetSessionStatus()
+	if err != nil || status.Authenticated {
+		t.Fatalf("GetSessionStatus sem sessão = %+v err=%v, want authenticated=false", status, err)
+	}
+	if _, err := app.SyncAllSources(); !errors.Is(err, errNotAuthenticated) {
+		t.Errorf("SyncAllSources sem sessão err=%v, want errNotAuthenticated", err)
+	}
+	if _, err := app.SyncSource("qualquer-id"); !errors.Is(err, errNotAuthenticated) {
+		t.Errorf("SyncSource sem sessão err=%v, want errNotAuthenticated", err)
+	}
+	if _, err := app.ListServerMirrors(); !errors.Is(err, errNotAuthenticated) {
+		t.Errorf("ListServerMirrors sem sessão err=%v, want errNotAuthenticated", err)
+	}
+	mirrorURL := app.client.BaseURL() + "/mirrors/fitgirl.json"
+	if _, err := app.SetServerMirrorEnabled("fitgirl", "FitGirl Repacks", mirrorURL, true); !errors.Is(err, errNotAuthenticated) {
+		t.Errorf("SetServerMirrorEnabled sem sessão err=%v, want errNotAuthenticated", err)
+	}
+	if _, err := app.SearchServerCatalog("cyber", "", 10, 0); !errors.Is(err, errNotAuthenticated) {
+		t.Errorf("SearchServerCatalog sem sessão err=%v, want errNotAuthenticated", err)
+	}
+}
+
+func TestAppGetSessionStatusRevokedClearsTokens(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(401)
+		fmt.Fprint(w, `{"error":{"code":"UNAUTHORIZED","message":"token revogado"}}`)
+	})
+	mux.HandleFunc("POST /api/v1/auth/refresh", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(401)
+		fmt.Fprint(w, `{"error":{"code":"UNAUTHORIZED","message":"refresh revogado"}}`)
+	})
+	app := newTestApp(t, mux)
+	if err := app.config.SetTokens("old-access", "bad-refresh"); err != nil {
+		t.Fatal(err)
+	}
+
+	status, err := app.GetSessionStatus()
+	if err != nil {
+		t.Fatalf("GetSessionStatus: %v", err)
+	}
+	if status.Authenticated {
+		t.Fatalf("sessão revogada deveria ser authenticated=false: %+v", status)
+	}
+	if app.config.AccessToken() != "" || app.config.RefreshToken() != "" {
+		t.Errorf("tokens deveriam ser limpos após revogação: %q/%q", app.config.AccessToken(), app.config.RefreshToken())
+	}
+}
+
+func waitForSourceItems(t *testing.T, app *App, sourceID string, wantAtLeast int) repository.Source {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		src, err := app.sources.GetByID(context.Background(), sourceID)
+		if err == nil && src.ItemsCount >= wantAtLeast {
+			return *src
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	src, _ := app.sources.GetByID(context.Background(), sourceID)
+	t.Fatalf("fonte %s não sincronizou a tempo (items_count=%v)", sourceID, func() any {
+		if src == nil {
+			return nil
+		}
+		return src.ItemsCount
+	}())
+	return repository.Source{}
+}
+
+func TestAppServerMirrorEnableDisableNoDuplicate(t *testing.T) {
+	app := newTestApp(t, authMux())
+	if _, err := app.Login("jogador@exemplo.com", "SenhaForte123!"); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	mirrorURL := app.client.BaseURL() + "/mirrors/fitgirl.json"
+
+	saved, err := app.SetServerMirrorEnabled("fitgirl", "FitGirl Repacks", mirrorURL, true)
+	if err != nil {
+		t.Fatalf("ativar espelho: %v", err)
+	}
+	if saved.URL != mirrorURL || !saved.Enabled {
+		t.Fatalf("fonte ativada inesperada: %+v", saved)
+	}
+	// A ativação dispara a sincronização em background.
+	synced := waitForSourceItems(t, app, saved.ID, 1)
+	if !synced.Enabled {
+		t.Errorf("fonte deveria estar habilitada após sync: %+v", synced)
+	}
+
+	// Ativar de novo: mesma fonte, sem duplicar pela URL.
+	again, err := app.SetServerMirrorEnabled("fitgirl", "FitGirl Repacks", mirrorURL, true)
+	if err != nil {
+		t.Fatalf("reativar espelho: %v", err)
+	}
+	if again.ID != saved.ID {
+		t.Fatalf("reativação duplicou a fonte: %q != %q", again.ID, saved.ID)
+	}
+	list, err := app.ListSources()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("fontes após reativar = %+v err=%v, want 1", list, err)
+	}
+
+	mirrors, err := app.ListServerMirrors()
+	if err != nil || len(mirrors) != 1 {
+		t.Fatalf("ListServerMirrors = %+v err=%v", mirrors, err)
+	}
+	if mirrors[0].Slug != "fitgirl" || !mirrors[0].Enabled || mirrors[0].SourceID != saved.ID ||
+		mirrors[0].MirrorURL != mirrorURL || mirrors[0].ItemCount != 7 || mirrors[0].LastSyncedAt == nil {
+		t.Errorf("espelho listado inesperado: %+v", mirrors[0])
+	}
+
+	disabled, err := app.SetServerMirrorEnabled("fitgirl", "FitGirl Repacks", mirrorURL, false)
+	if err != nil {
+		t.Fatalf("desativar espelho: %v", err)
+	}
+	if disabled.Enabled || disabled.ID != saved.ID {
+		t.Fatalf("fonte desativada inesperada: %+v", disabled)
+	}
+	mirrors, err = app.ListServerMirrors()
+	if err != nil || len(mirrors) != 1 || mirrors[0].Enabled {
+		t.Fatalf("espelho após desativar = %+v err=%v, want enabled=false", mirrors, err)
+	}
+
+	// URL de terceiro nunca vira fonte de servidor (JWT jamais sairia daqui).
+	if _, err := app.SetServerMirrorEnabled("evil", "Evil", "https://evil.example/mirrors/x.json", true); err == nil {
+		t.Error("mirrorURL de host terceiro deveria ser rejeitada")
+	}
+}
+
+func TestAppLoginTriggersBackgroundSync(t *testing.T) {
+	app := newTestApp(t, authMux())
+	mirrorURL := app.client.BaseURL() + "/mirrors/fitgirl.json"
+	src, err := app.AddSource("FitGirl Repacks", mirrorURL)
+	if err != nil {
+		t.Fatalf("AddSource: %v", err)
+	}
+	if _, err := app.Login("jogador@exemplo.com", "SenhaForte123!"); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	// Sem nenhuma chamada explícita de sync: o login dispara o SyncAll.
+	waitForSourceItems(t, app, src.ID, 1)
 }
 
 func TestAppWindowControlsSafeWithoutWindow(t *testing.T) {

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
-import { Compass, Download, Gamepad2, Network, Settings, UserRound } from "lucide-react";
+import { Compass, Download, Gamepad2, Network, RefreshCw, Settings, UserRound } from "lucide-react";
 import { MeshLogo } from "./Logo";
-import type { User } from "../wails";
+import type { SyncStatus, User } from "../wails";
 
 export type ViewName = "explore" | "library" | "downloads" | "sources" | "settings";
 
@@ -11,6 +11,17 @@ interface SidebarProps {
   activeDownloads: number;
   user: User | null;
   serverOnline: boolean | null;
+  syncStatus?: SyncStatus | null;
+}
+
+function syncIndicatorText(status: SyncStatus): string {
+  if (status.syncing_all && status.total_sources > 0) {
+    return `Sincronizando ${status.completed_sources}/${status.total_sources}…`;
+  }
+  if (status.current_source_name) {
+    return `Sincronizando ${status.current_source_name}…`;
+  }
+  return "Sincronizando fontes…";
 }
 
 interface NavItemProps {
@@ -47,7 +58,7 @@ function NavItem({ active, onClick, icon, label, badge }: NavItemProps) {
 }
 
 /** Sidebar persistente (220px, #11111A) com navegação e conta resumida. */
-export function Sidebar({ view, onNavigate, activeDownloads, user, serverOnline }: SidebarProps) {
+export function Sidebar({ view, onNavigate, activeDownloads, user, serverOnline, syncStatus }: SidebarProps) {
   return (
     <aside className="flex w-[220px] shrink-0 flex-col justify-between border-r border-mesh-border bg-surface">
       <div>
@@ -82,6 +93,12 @@ export function Sidebar({ view, onNavigate, activeDownloads, user, serverOnline 
             icon={<Network size={20} />}
             label="Fontes"
           />
+          {syncStatus?.running && (
+            <p className="flex items-center gap-gutter-sm px-gutter-md pt-1 text-body-sm text-on-surface-variant" role="status">
+              <RefreshCw size={13} className="shrink-0 animate-spin text-secondary-soft" aria-hidden="true" />
+              <span className="truncate">{syncIndicatorText(syncStatus)}</span>
+            </p>
+          )}
         </nav>
       </div>
 

@@ -8,7 +8,7 @@ Este documento é a fonte única da verdade para a comunicação HTTP entre o **
 
 * **Base URL:** `/api/v1` (Healthcheck fora do prefixo: `GET /health`)
 * **Content-Type:** `application/json; charset=utf-8` (exceto upload de saves em `multipart/form-data` e download binário em `application/zip`).
-* **Autenticação:** Header `Authorization: Bearer <access_token>` nas rotas protegidas.
+* **Autenticação:** Header `Authorization: Bearer <access_token>` nas rotas protegidas. Apenas `GET /health`, `POST /api/v1/auth/{register,login,refresh}`, `GET /api/v1/releases/latest` e os assets estáticos do painel web são públicos; todas as rotas de dados/sincronização (catálogo, jogos, espelhos, biblioteca, saves) exigem JWT válido e respondem `401 UNAUTHORIZED` em JSON quando ausente/inválido/expirado. O launcher exige login na abertura (auth gate) e limpa a sessão local quando o refresh falha com `401`/`403` (`auth:session-expired`).
 * **Datas e Horários:** ISO 8601 em UTC (`2026-12-09T04:30:00Z`).
 * **Identificadores:**
   * Usuários e Snapshots: `UUID v4` (`string`).
@@ -183,7 +183,7 @@ Altera a senha do usuário autenticado.
 
 ### `POST /api/v1/catalog/resolve`
 Recebe um lote de até **50 títulos já sanitizados** pelo cliente desktop (nunca magnet links ou URLs) e retorna os metadados correspondentes da Steam + caminhos de save da PCGamingWiki.
-* **Auth:** Não (sujeito a *rate limit* por IP; payload não registrado em logs).
+* **Auth:** Sim (`Authorization: Bearer <access_token>` obrigatório; sujeito também a *rate limit* por IP; payload não registrado em logs).
 
 **Request:**
 ```json
@@ -238,8 +238,8 @@ Recebe um lote de até **50 títulos já sanitizados** pelo cliente desktop (nun
 ```
 
 ### `GET /api/v1/games`
-Lista jogos já indexados no cache do catálogo público.
-* **Auth:** Não
+Lista jogos já indexados no cache do catálogo.
+* **Auth:** Sim (`Bearer`)
 * **Query Params:**
   * `q` (`string`, opcional): Busca textual por título.
   * `genre` (`string`, opcional): Filtro por gênero.
@@ -267,7 +267,7 @@ Lista jogos já indexados no cache do catálogo público.
 
 ### `GET /api/v1/games/{appId}`
 Retorna os detalhes completos de um jogo específico.
-* **Auth:** Não
+* **Auth:** Sim (`Bearer`)
 
 **Response `200 OK`:**
 ```json
@@ -437,3 +437,37 @@ Remove permanentemente um snapshot específico do banco e do disco.
 * **Auth:** Sim (`Bearer`)
 
 **Response `204 No Content`**
+
+---
+
+## 7. Espelhos Estáticos de Fontes (`/api/v1/mirrors` + `/mirrors/{slug}.json`)
+
+### `GET /api/v1/mirrors`
+Catálogo de fontes espelhadas disponíveis no servidor para usuários autenticados: todas as fontes com `enabled = true`, ordenadas por `name ASC`, apenas metadados seguros (nunca `upstream_url` — URLs de fontes manuais do usuário jamais são enviadas ao servidor).
+* **Auth:** Sim (`Bearer` obrigatório — `401 UNAUTHORIZED` sem token válido)
+
+**Response `200 OK`:**
+```json
+{
+  "mirrors": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "slug": "fitgirl",
+      "name": "FitGirl Repacks",
+      "mirror_path": "/mirrors/fitgirl.json",
+      "last_status": "ok",
+      "item_count": 12345,
+      "file_size_bytes": 6789012,
+      "last_synced_at": "2026-12-10T12:00:00Z",
+      "etag": "abc123..."
+    }
+  ]
+}
+```
+`last_status` ∈ `pending`/`queued`/`syncing`/`ok`/`error`; `last_synced_at` é `null` antes da primeira sync no servidor. O launcher usa este endpoint na abertura (após login validado) e na tela de Fontes, onde cada item pode ser ativado/desativado localmente (cria/reativa a fonte local apontando para `{server}/mirrors/{slug}.json` e sincroniza em background; desativar apenas marca `enabled=false` no SQLite local).
+
+### `GET /mirrors/{slug}.json`
+Arquivo espelhado (JSON Hydra) consumido pelo launcher, fora do prefixo `/api/v1`.
+* **Auth:** `Authorization: Bearer <access_token>` válido por padrão (`source_mirrors.public_access = false` no servidor); nenhuma apenas quando um admin ativa o acesso público no painel. Token ausente/inválido/expirado → `401 UNAUTHORIZED`.
+* **Comportamento do launcher:** o JWT é anexado **somente** quando o host da URL coincide com o `server_url` configurado, com retry automático após refresh em `401`. URLs de fontes manuais/customizadas (domínios de terceiros e `file://`) nunca recebem o JWT.
+* **Response `200 OK`:** corpo = JSON Hydra; headers `ETag: "<sha256-hex>"` (`304` com `If-None-Match`), `Cache-Control: private, max-age=300` no modo JWT (público quando `public_access=true`), gzip quando aceito.

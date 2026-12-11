@@ -56,6 +56,64 @@ export interface SyncResult {
   synced_at: string;
 }
 
+/** Estado autoritativo da sincronização (binding GetSyncStatus). */
+export interface SyncStatus {
+  running: boolean;
+  syncing_all: boolean;
+  current_source_id: string;
+  current_source_name: string;
+  phase: string;
+  completed_sources: number;
+  total_sources: number;
+  items_count: number;
+  resolved: number;
+  unresolved: number;
+  last_error?: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+/** Payload dos eventos sources:sync-started|sync-progress|sync-finished. */
+export interface SyncEvent {
+  source_id: string;
+  source_name: string;
+  syncing_all: boolean;
+  phase: string;
+  success: boolean;
+  items_count: number;
+  resolved: number;
+  cache_hits: number;
+  unresolved: number;
+  completed_sources: number;
+  total_sources: number;
+  pending_titles?: number;
+  resolved_titles?: number;
+  error?: string;
+}
+
+/** Espelho disponível no servidor (GET /api/v1/mirrors) + estado local. */
+export interface ServerMirror {
+  id: string;
+  slug: string;
+  name: string;
+  mirror_path: string;
+  mirror_url: string;
+  last_status: string;
+  item_count: number;
+  file_size_bytes: number;
+  last_synced_at?: string | null;
+  etag: string;
+  enabled: boolean;
+  source_id?: string;
+}
+
+/** Estado da sessão para o auth gate (binding GetSessionStatus). */
+export interface SessionStatus {
+  authenticated: boolean;
+  validated: boolean;
+  user?: User;
+}
+
 export interface CatalogSearchResult {
   steam_app_id?: number;
   normalized_title: string;
@@ -186,6 +244,14 @@ interface WailsAppBindings {
   RemoveSource(id: string): Promise<void>;
   SyncSource(id: string): Promise<SyncResult>;
   SyncAllSources(): Promise<SyncResult[]>;
+  GetSyncStatus(): Promise<SyncStatus>;
+  ListServerMirrors(): Promise<ServerMirror[]>;
+  SetServerMirrorEnabled(
+    slug: string,
+    name: string,
+    mirrorURL: string,
+    enabled: boolean,
+  ): Promise<Source>;
   SelectJSONFile(): Promise<string>;
   ImportLocalSource(name: string, filePath: string): Promise<Source>;
   SearchCatalog(query: string): Promise<CatalogSearchResult[]>;
@@ -212,6 +278,7 @@ interface WailsAppBindings {
   Register(username: string, email: string, password: string): Promise<AuthResponse>;
   Logout(): Promise<void>;
   GetCurrentUser(): Promise<User | null>;
+  GetSessionStatus(): Promise<SessionStatus>;
   // Etapa 3 — catálogo do servidor e biblioteca
   SearchServerCatalog(
     query: string,
@@ -301,6 +368,23 @@ export async function syncAllSources(): Promise<SyncResult[]> {
   return getBindings().SyncAllSources();
 }
 
+export async function getSyncStatus(): Promise<SyncStatus> {
+  return getBindings().GetSyncStatus();
+}
+
+export async function listServerMirrors(): Promise<ServerMirror[]> {
+  return getBindings().ListServerMirrors();
+}
+
+export async function setServerMirrorEnabled(
+  slug: string,
+  name: string,
+  mirrorURL: string,
+  enabled: boolean,
+): Promise<Source> {
+  return getBindings().SetServerMirrorEnabled(slug, name, mirrorURL, enabled);
+}
+
 export async function selectJSONFile(): Promise<string> {
   return getBindings().SelectJSONFile();
 }
@@ -385,6 +469,10 @@ export async function getCurrentUser(): Promise<User | null> {
   return getBindings().GetCurrentUser();
 }
 
+export async function getSessionStatus(): Promise<SessionStatus> {
+  return getBindings().GetSessionStatus();
+}
+
 export async function searchServerCatalog(
   query: string,
   genre: string,
@@ -466,5 +554,40 @@ export function onDownloadsProgress(callback: (progress: DownloadProgress[]) => 
 export function onDownloadsCompleted(callback: (progress: DownloadProgress) => void): () => void {
   return onWailsEvent(DOWNLOADS_COMPLETED_EVENT, (data) => {
     callback(data as DownloadProgress);
+  });
+}
+
+// --- Eventos de sincronização de fontes e de sessão ---
+// ATENÇÃO: o cleanup via EventsOff remove TODOS os listeners do nome do
+// evento. Por isso quem assina é o App (shell persistente) — componentes de
+// tela recebem o estado por props e não assinam estes eventos.
+export const SOURCES_SYNC_STARTED_EVENT = "sources:sync-started";
+export const SOURCES_SYNC_PROGRESS_EVENT = "sources:sync-progress";
+export const SOURCES_SYNC_FINISHED_EVENT = "sources:sync-finished";
+export const AUTH_SESSION_EXPIRED_EVENT = "auth:session-expired";
+
+export function onSourcesSyncStarted(callback: (event: SyncEvent) => void): () => void {
+  return onWailsEvent(SOURCES_SYNC_STARTED_EVENT, (data) => callback(data as SyncEvent));
+}
+
+export function onSourcesSyncProgress(callback: (event: SyncEvent) => void): () => void {
+  return onWailsEvent(SOURCES_SYNC_PROGRESS_EVENT, (data) => callback(data as SyncEvent));
+}
+
+export function onSourcesSyncFinished(callback: (event: SyncEvent) => void): () => void {
+  return onWailsEvent(SOURCES_SYNC_FINISHED_EVENT, (data) => callback(data as SyncEvent));
+}
+
+/** Sessão expirada/revogada (401/403 no refresh): voltar ao login. */
+export function onAuthSessionExpired(callback: (message: string) => void): () => void {
+  return onWailsEvent(AUTH_SESSION_EXPIRED_EVENT, (data) => {
+    if (typeof data === "string" && data !== "") {
+      callback(data);
+    } else if (data !== null && typeof data === "object" && "message" in data) {
+      const message = (data as { message?: unknown }).message;
+      callback(typeof message === "string" && message !== "" ? message : "Sua sessão expirou. Faça login novamente.");
+    } else {
+      callback("Sua sessão expirou. Faça login novamente.");
+    }
   });
 }

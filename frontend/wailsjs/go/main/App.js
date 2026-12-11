@@ -30,6 +30,14 @@ export function GetCurrentUser() {
   return window['go']['main']['App']['GetCurrentUser']();
 }
 
+export function GetSessionStatus() {
+  return window['go']['main']['App']['GetSessionStatus']();
+}
+
+export function GetSyncStatus() {
+  return window['go']['main']['App']['GetSyncStatus']();
+}
+
 export function HideToTray() {
   return window['go']['main']['App']['HideToTray']();
 }
@@ -52,6 +60,10 @@ export function ListGameCloudSaves(arg1) {
 
 export function ListLibraryGames() {
   return window['go']['main']['App']['ListLibraryGames']();
+}
+
+export function ListServerMirrors() {
+  return window['go']['main']['App']['ListServerMirrors']();
 }
 
 export function ListSources() {
@@ -136,6 +148,10 @@ export function SelectJSONFile() {
 
 export function SetCurrentRoute(arg1, arg2) {
   return window['go']['main']['App']['SetCurrentRoute'](arg1, arg2);
+}
+
+export function SetServerMirrorEnabled(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SetServerMirrorEnabled'](arg1, arg2, arg3, arg4);
 }
 
 export function StartMagnetDownload(arg1, arg2, arg3, arg4) {

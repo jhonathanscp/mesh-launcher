@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -23,6 +24,54 @@ type TokenStore interface {
 	AccessToken() string
 	RefreshToken() string
 	SetTokens(accessToken, refreshToken string) error
+}
+
+// Timeouts padrão por requisição. Sem eles, uma resposta travada do
+// servidor deixava a promise do Wails pendente para sempre (o spinner de
+// sincronização nunca encerrava). Chamadores com deadline próprio (ex.: o
+// syncer, que envelopa cada lote de resolve) não são encurtados.
+const (
+	defaultRequestTimeout = 120 * time.Second
+	resolveRequestTimeout = 180 * time.Second
+	healthRequestTimeout  = 15 * time.Second
+	longRequestTimeout    = 10 * time.Minute // upload/download de saves (.zip)
+)
+
+// withTimeoutIfNoDeadline applies d unless ctx already carries a deadline.
+func withTimeoutIfNoDeadline(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+// cancelBody cancela o contexto derivado quando o corpo é fechado, para o
+// timeout de doRaw não matar leituras do chamador (upload/download).
+type cancelBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
+// wrapAuthError classifica um *ApiError 401/403 nas sentinelas de sessão.
+func wrapAuthError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var apiErr *ApiError
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusUnauthorized:
+			return fmt.Errorf("%w: %w", ErrUnauthorized, err)
+		case http.StatusForbidden:
+			return fmt.Errorf("%w: %w", ErrForbidden, err)
+		}
+	}
+	return err
 }
 
 // bodyFactory cria um corpo novo a cada tentativa (retry após refresh),
@@ -123,6 +172,10 @@ func (c *Client) do(ctx context.Context, method, path string, auth bool, factory
 // doRaw executa a requisição e, em sucesso (2xx), devolve a resposta aberta
 // para o chamador ler/fechar. Erros viram *ApiError; transporte vira ErrOffline.
 func (c *Client) doRaw(ctx context.Context, method, path string, auth bool, factory bodyFactory) (*http.Response, error) {
+	// Timeout padrão: nenhuma chamada pode ficar pendente indefinidamente.
+	// Em sucesso, o cancelamento é transferido ao corpo da resposta
+	// (cancelBody dispara ao fechar); em erro, cancelamos aqui mesmo.
+	ctx, cancel := withTimeoutIfNoDeadline(ctx, defaultRequestTimeout)
 	if factory == nil {
 		factory = noBody
 	}
@@ -134,6 +187,7 @@ func (c *Client) doRaw(ctx context.Context, method, path string, auth bool, fact
 	for attempt := 0; attempt < 2; attempt++ {
 		body, contentType, err := factory()
 		if err != nil {
+			cancel()
 			return nil, err
 		}
 		req, err := http.NewRequestWithContext(ctx, method, c.BaseURL()+path, body)
@@ -141,6 +195,7 @@ func (c *Client) doRaw(ctx context.Context, method, path string, auth bool, fact
 			defer body.Close()
 		}
 		if err != nil {
+			cancel()
 			return nil, err
 		}
 		if contentType != "" {
@@ -155,6 +210,7 @@ func (c *Client) doRaw(ctx context.Context, method, path string, auth bool, fact
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
+			cancel()
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -165,18 +221,30 @@ func (c *Client) doRaw(ctx context.Context, method, path string, auth bool, fact
 			io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			if rerr := c.refreshAfter401(ctx, staleAccess); rerr != nil {
+				cancel()
 				return nil, rerr
 			}
 			continue
 		}
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			defer resp.Body.Close()
-			return nil, parseApiError(resp)
+			apiErr := parseApiError(resp)
+			resp.Body.Close()
+			cancel()
+			if auth && resp.StatusCode == http.StatusUnauthorized {
+				// Refresh já tentado (ou indisponível) e o servidor ainda
+				// rejeita: a sessão salva não vale mais — limpar tokens.
+				c.clearTokens()
+				return nil, wrapAuthError(apiErr)
+			}
+			return nil, apiErr
 		}
+		resp.Body = &cancelBody{ReadCloser: resp.Body, cancel: cancel}
 		return resp, nil
 	}
-	return nil, &ApiError{StatusCode: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "sessão expirada"}
+	cancel()
+	c.clearTokens()
+	return nil, fmt.Errorf("%w: sessão expirada; faça login novamente", ErrUnauthorized)
 }
 
 // refreshAfter401 renova o par de tokens uma única vez, mesmo sob concorrência:
@@ -184,7 +252,7 @@ func (c *Client) doRaw(ctx context.Context, method, path string, auth bool, fact
 // duplicado quando outra goroutine já renovou.
 func (c *Client) refreshAfter401(ctx context.Context, staleAccess string) error {
 	if c.tokens == nil {
-		return &ApiError{StatusCode: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "não autenticado"}
+		return fmt.Errorf("%w: não autenticado", ErrUnauthorized)
 	}
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
@@ -194,13 +262,90 @@ func (c *Client) refreshAfter401(ctx context.Context, staleAccess string) error 
 	}
 	refreshToken := c.tokens.RefreshToken()
 	if refreshToken == "" {
-		return &ApiError{StatusCode: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "sessão expirada; faça login novamente"}
+		c.clearTokensLocked()
+		return fmt.Errorf("%w: sessão expirada; faça login novamente", ErrUnauthorized)
 	}
 	auth, err := c.refreshLocked(ctx, refreshToken)
 	if err != nil {
+		if IsAuthError(err) {
+			// Refresh rejeitado (401/403): a sessão foi revogada/expirou.
+			c.clearTokensLocked()
+			return wrapAuthError(err)
+		}
 		return err
 	}
 	return c.persistTokens(auth)
+}
+
+// clearTokensLocked apaga o par persistido. O chamador pode ou não segurar
+// refreshMu; SetTokens do config.Manager é seguro concorrentemente.
+func (c *Client) clearTokensLocked() { c.clearTokens() }
+
+// ClearSession limpa os tokens persistidos (sessão revogada/expirada ou
+// logout). Idempotente.
+func (c *Client) ClearSession() { c.clearTokens() }
+
+func (c *Client) clearTokens() {
+	if c.tokens == nil {
+		return
+	}
+	_ = c.tokens.SetTokens("", "")
+}
+
+// HasSession reports whether any token is saved locally.
+func (c *Client) HasSession() bool {
+	if c.tokens == nil {
+		return false
+	}
+	return c.tokens.AccessToken() != "" || c.tokens.RefreshToken() != ""
+}
+
+// AccessTokenForRequest devolve um access token utilizável: o atual, ou um
+// recém-renovado via refresh token quando não há access salvo. Usado pelo
+// sincronizador de fontes apenas para downloads do próprio servidor.
+func (c *Client) AccessTokenForRequest(ctx context.Context) (string, error) {
+	if c.tokens == nil {
+		return "", nil
+	}
+	if tok := c.tokens.AccessToken(); tok != "" {
+		return tok, nil
+	}
+	if c.tokens.RefreshToken() == "" {
+		return "", nil
+	}
+	return c.ForceRefreshAccessToken(ctx)
+}
+
+// ForceRefreshAccessToken força um refresh do par de tokens e devolve o novo
+// access token. Em 401/403 do refresh, limpa a sessão e classifica o erro.
+func (c *Client) ForceRefreshAccessToken(ctx context.Context) (string, error) {
+	if c.tokens == nil {
+		return "", fmt.Errorf("%w: não autenticado", ErrUnauthorized)
+	}
+	ctx, cancel := withTimeoutIfNoDeadline(ctx, defaultRequestTimeout)
+	defer cancel()
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	refreshToken := c.tokens.RefreshToken()
+	if refreshToken == "" {
+		c.clearTokensLocked()
+		return "", fmt.Errorf("%w: sessão expirada; faça login novamente", ErrUnauthorized)
+	}
+	auth, err := c.refreshLocked(ctx, refreshToken)
+	if err != nil {
+		if IsAuthError(err) {
+			c.clearTokensLocked()
+			return "", wrapAuthError(err)
+		}
+		return "", err
+	}
+	if err := c.persistTokens(auth); err != nil {
+		return "", err
+	}
+	if auth == nil {
+		return "", fmt.Errorf("%w: sessão expirada; faça login novamente", ErrUnauthorized)
+	}
+	return auth.AccessToken, nil
 }
 
 // refreshLocked chama POST /api/v1/auth/refresh sem interceptação recursiva.
@@ -277,6 +422,8 @@ func parseApiError(resp *http.Response) error {
 
 // Health chama GET /health (fora do prefixo /api/v1, sem autenticação).
 func (c *Client) Health(ctx context.Context) (*HealthResponse, error) {
+	ctx, cancel := withTimeoutIfNoDeadline(ctx, healthRequestTimeout)
+	defer cancel()
 	var out HealthResponse
 	if err := c.do(ctx, http.MethodGet, "/health", false, nil, &out); err != nil {
 		return nil, err
@@ -339,6 +486,10 @@ func (c *Client) RefreshToken(ctx context.Context, refreshToken string) (*AuthRe
 	defer c.refreshMu.Unlock()
 	auth, err := c.refreshLocked(ctx, refreshToken)
 	if err != nil {
+		if IsAuthError(err) {
+			c.clearTokensLocked()
+			return nil, wrapAuthError(err)
+		}
 		return nil, err
 	}
 	if err := c.persistTokens(auth); err != nil {
@@ -380,8 +531,12 @@ func (c *Client) ResolveTitles(ctx context.Context, titles []string) (*ResolveRe
 	if len(titles) < 1 || len(titles) > 50 {
 		return nil, fmt.Errorf("%w: recebidos %d títulos", ErrInvalidBatchSize, len(titles))
 	}
+	// Timeout generoso por lote (o servidor pode consultar provedores para
+	// títulos inéditos), mas sempre finito — nunca pendente para sempre.
+	ctx, cancel := withTimeoutIfNoDeadline(ctx, resolveRequestTimeout)
+	defer cancel()
 	var out ResolveResponse
-	if err := c.do(ctx, http.MethodPost, "/api/v1/catalog/resolve", false, jsonBody(resolveRequest{Titles: titles}), &out); err != nil {
+	if err := c.do(ctx, http.MethodPost, "/api/v1/catalog/resolve", true, jsonBody(resolveRequest{Titles: titles}), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -407,7 +562,7 @@ func (c *Client) SearchGames(ctx context.Context, query, genre string, limit, of
 		path += "?" + encoded
 	}
 	var out SearchGamesResponse
-	if err := c.do(ctx, http.MethodGet, path, false, nil, &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, path, true, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -417,10 +572,26 @@ func (c *Client) SearchGames(ctx context.Context, query, genre string, limit, of
 func (c *Client) GetGameDetails(ctx context.Context, appID int64) (*GameDetails, error) {
 	var out GameDetails
 	path := fmt.Sprintf("/api/v1/games/%d", appID)
-	if err := c.do(ctx, http.MethodGet, path, false, nil, &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, path, true, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// --- Espelhos de fontes do servidor ---
+
+// ListAvailableMirrors chama GET /api/v1/mirrors (autenticado): fontes
+// espelhadas disponíveis no mesh-server, ordenadas por nome. A resposta
+// nunca contém upstream_url (apenas metadados seguros + mirror_path).
+func (c *Client) ListAvailableMirrors(ctx context.Context) ([]AvailableMirror, error) {
+	var out AvailableMirrorsResponse
+	if err := c.do(ctx, http.MethodGet, "/api/v1/mirrors", true, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Mirrors == nil {
+		out.Mirrors = []AvailableMirror{}
+	}
+	return out.Mirrors, nil
 }
 
 // --- Biblioteca ---
@@ -480,6 +651,8 @@ func (c *Client) GetGameSnapshots(ctx context.Context, appID int64) (*GameSnapsh
 // (campos file + note). O arquivo é relido a cada tentativa, então o retry
 // após refresh JWT funciona. O contrato limita a 100 MB.
 func (c *Client) UploadSaveZip(ctx context.Context, appID int64, zipPath, note string) (*UploadSaveResponse, error) {
+	ctx, cancel := withTimeoutIfNoDeadline(ctx, longRequestTimeout)
+	defer cancel()
 	factory := func() (io.ReadCloser, string, error) {
 		f, err := os.Open(zipPath)
 		if err != nil {
@@ -519,6 +692,8 @@ func (c *Client) UploadSaveZip(ctx context.Context, appID int64, zipPath, note s
 // e grava o binário em destPath (criando o diretório pai, se preciso).
 // Em erro HTTP, destPath não é criado/alterado.
 func (c *Client) DownloadSnapshotZip(ctx context.Context, appID int64, snapshotID, destPath string) error {
+	ctx, cancel := withTimeoutIfNoDeadline(ctx, longRequestTimeout)
+	defer cancel()
 	path := fmt.Sprintf("/api/v1/saves/%d/%s/download", appID, url.PathEscape(snapshotID))
 	resp, err := c.doRaw(ctx, http.MethodGet, path, true, nil)
 	if err != nil {

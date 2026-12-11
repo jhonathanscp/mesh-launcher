@@ -6,16 +6,23 @@ import { Library } from "./features/library/Library";
 import { Downloads } from "./features/downloads/Downloads";
 import { Sources } from "./features/sources/Sources";
 import { Settings } from "./features/settings/Settings";
+import { AuthGate } from "./features/auth/AuthGate";
 import {
   checkServerHealth,
-  getCurrentUser,
+  getSessionStatus,
+  getSyncStatus,
   hasWailsBindings,
   listDownloads,
+  onAuthSessionExpired,
   onDownloadsCompleted,
   onDownloadsProgress,
+  onSourcesSyncFinished,
+  onSourcesSyncProgress,
+  onSourcesSyncStarted,
   setCurrentRoute,
   type DownloadProgress,
   type ServerHealth,
+  type SyncStatus,
   type User,
 } from "./shared/wails";
 
@@ -34,10 +41,14 @@ function initialView(): ViewName {
   return "explore";
 }
 
+type SessionState = "checking" | "guest" | "authed";
+
 /**
- * Shell persistente (Etapas 3–4): titlebar frameless + sidebar 220px +
- * viewport rolável. A rota atual é salva em localStorage e reportada ao Go
- * (SetCurrentRoute) para a restauração após descarga na bandeja.
+ * Shell persistente: titlebar frameless + (após o login obrigatório)
+ * sidebar 220px + viewport rolável. Sem sessão válida, nenhuma aba interna
+ * é montada — somente a tela de Login/Criar Conta. O estado de sincronização
+ * de fontes vive aqui (eventos Wails + GetSyncStatus) para sobreviver à
+ * troca de aba e continuar visível na sidebar.
  */
 export default function App() {
   const [view, setView] = useState<ViewName>(initialView);
@@ -45,6 +56,82 @@ export default function App() {
   const [healthError, setHealthError] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [downloads, setDownloads] = useState<DownloadProgress[]>([]);
+  const [sessionState, setSessionState] = useState<SessionState>("checking");
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const [sourcesRefreshTick, setSourcesRefreshTick] = useState(0);
+
+  const refreshSyncStatus = useCallback(() => {
+    if (!hasWailsBindings()) return;
+    getSyncStatus()
+      .then(setSyncStatus)
+      .catch(() => undefined);
+  }, []);
+
+  // Sessão (auth gate): valida tokens salvos antes de liberar qualquer aba.
+  useEffect(() => {
+    if (!hasWailsBindings()) {
+      setSessionState("guest");
+      return undefined;
+    }
+    let cancelled = false;
+    getSessionStatus()
+      .then((status) => {
+        if (cancelled) return;
+        if (status.authenticated) {
+          setSessionState("authed");
+          if (status.user) setUser(status.user);
+        } else {
+          setSessionState("guest");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSessionState("guest");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Eventos globais (assinados UMA vez pelo shell persistente): telemetria
+  // de downloads, progresso de sincronização de fontes e sessão expirada.
+  useEffect(() => {
+    if (!hasWailsBindings()) return undefined;
+    let cancelled = false;
+    listDownloads()
+      .then((list) => {
+        if (!cancelled) setDownloads(list);
+      })
+      .catch(() => undefined);
+    refreshSyncStatus();
+
+    const offProgress = onDownloadsProgress((progress) => setDownloads(progress));
+    const offCompleted = onDownloadsCompleted(() => {
+      void listDownloads()
+        .then(setDownloads)
+        .catch(() => undefined);
+    });
+    const offSyncStarted = onSourcesSyncStarted(() => refreshSyncStatus());
+    const offSyncProgress = onSourcesSyncProgress(() => refreshSyncStatus());
+    const offSyncFinished = onSourcesSyncFinished(() => {
+      refreshSyncStatus();
+      setSourcesRefreshTick((tick) => tick + 1);
+    });
+    const offSessionExpired = onAuthSessionExpired((message) => {
+      setUser(null);
+      setAuthNotice(message);
+      setSessionState("guest");
+    });
+    return () => {
+      cancelled = true;
+      offProgress();
+      offCompleted();
+      offSyncStarted();
+      offSyncProgress();
+      offSyncFinished();
+      offSessionExpired();
+    };
+  }, [refreshSyncStatus]);
 
   // Persistência da rota (localStorage + binding para o tray-first do Go).
   useEffect(() => {
@@ -87,34 +174,6 @@ export default function App() {
     };
   }, []);
 
-  // Usuário conectado (resumo na sidebar) + telemetria global de downloads.
-  useEffect(() => {
-    if (!hasWailsBindings()) return undefined;
-    let cancelled = false;
-    getCurrentUser()
-      .then((current) => {
-        if (!cancelled) setUser(current);
-      })
-      .catch(() => undefined);
-    listDownloads()
-      .then((list) => {
-        if (!cancelled) setDownloads(list);
-      })
-      .catch(() => undefined);
-
-    const offProgress = onDownloadsProgress((progress) => setDownloads(progress));
-    const offCompleted = onDownloadsCompleted(() => {
-      void listDownloads()
-        .then(setDownloads)
-        .catch(() => undefined);
-    });
-    return () => {
-      cancelled = true;
-      offProgress();
-      offCompleted();
-    };
-  }, []);
-
   const activeDownloads = downloads.filter(
     (item) => item.status === "downloading" || item.status === "seeding",
   ).length;
@@ -123,27 +182,51 @@ export default function App() {
     0,
   );
 
-  const handleUserChange = useCallback((next: User | null) => setUser(next), []);
+  const handleUserChange = useCallback((next: User | null) => {
+    setUser(next);
+    // Login explícito libera; logout explícito volta ao gate. Erros
+    // transitivos de carregamento não passam por aqui (ver Settings).
+    setSessionState(next ? "authed" : "guest");
+  }, []);
+
+  const handleAuthSuccess = useCallback(
+    (next: User | null) => {
+      setUser(next);
+      setAuthNotice(null);
+      setSessionState("authed");
+      refreshSyncStatus();
+    },
+    [refreshSyncStatus],
+  );
 
   return (
     <div className="flex h-full flex-col bg-canvas text-on-background">
       <TitleBar health={health} healthError={healthError} downloadSpeedBPS={downloadSpeed} />
-      <div className="flex min-h-0 flex-1">
-        <Sidebar
-          view={view}
-          onNavigate={setView}
-          activeDownloads={activeDownloads}
-          user={user}
-          serverOnline={health ? health.status === "ok" : null}
-        />
-        <main className="min-w-0 flex-1 overflow-y-auto bg-canvas p-gutter-2xl">
-          {view === "explore" && <Explore />}
-          {view === "library" && <Library />}
-          {view === "downloads" && <Downloads />}
-          {view === "sources" && <Sources />}
-          {view === "settings" && <Settings onUserChange={handleUserChange} />}
-        </main>
-      </div>
+      {sessionState === "checking" ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center">
+          <p className="text-body-md text-on-surface-variant">Verificando sessão…</p>
+        </div>
+      ) : sessionState === "guest" ? (
+        <AuthGate notice={authNotice} onSuccess={handleAuthSuccess} />
+      ) : (
+        <div className="flex min-h-0 flex-1">
+          <Sidebar
+            view={view}
+            onNavigate={setView}
+            activeDownloads={activeDownloads}
+            user={user}
+            serverOnline={health ? health.status === "ok" : null}
+            syncStatus={syncStatus}
+          />
+          <main className="min-w-0 flex-1 overflow-y-auto bg-canvas p-gutter-2xl">
+            {view === "explore" && <Explore />}
+            {view === "library" && <Library />}
+            {view === "downloads" && <Downloads />}
+            {view === "sources" && <Sources syncStatus={syncStatus} refreshTick={sourcesRefreshTick} />}
+            {view === "settings" && <Settings onUserChange={handleUserChange} />}
+          </main>
+        </div>
+      )}
     </div>
   );
 }

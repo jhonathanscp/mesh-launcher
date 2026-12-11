@@ -170,6 +170,25 @@ type GameSnapshotsResponse struct {
 	Snapshots    []SaveSnapshot `json:"snapshots"`
 }
 
+// AvailableMirror — um item de GET /api/v1/mirrors (fontes espelhadas
+// disponíveis no servidor; apenas metadados seguros, nunca upstream_url).
+type AvailableMirror struct {
+	ID            string     `json:"id"`
+	Slug          string     `json:"slug"`
+	Name          string     `json:"name"`
+	MirrorPath    string     `json:"mirror_path"`
+	LastStatus    string     `json:"last_status"`
+	ItemCount     int        `json:"item_count"`
+	FileSizeBytes int64      `json:"file_size_bytes"`
+	LastSyncedAt  *time.Time `json:"last_synced_at"`
+	ETag          string     `json:"etag"`
+}
+
+// AvailableMirrorsResponse — GET /api/v1/mirrors.
+type AvailableMirrorsResponse struct {
+	Mirrors []AvailableMirror `json:"mirrors"`
+}
+
 // UploadSaveResponse — POST /api/v1/saves/{appId} (200 deduplicado | 201 novo).
 type UploadSaveResponse struct {
 	Deduplicated bool         `json:"deduplicated"`

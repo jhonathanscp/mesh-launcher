@@ -75,8 +75,10 @@ export function Settings({ onUserChange }: { onUserChange?: (user: User | null) 
       setUser(current);
       onUserChange?.(current);
     } catch {
+      // Erro transitivo (ex.: servidor offline) só limpa o resumo local;
+      // NÃO propaga null ao shell — o auth gate só fecha em logout explícito
+      // ou evento auth:session-expired do backend.
       setUser(null);
-      onUserChange?.(null);
     }
   }, [onUserChange]);
 

@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, FileJson2, Link2, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { AlertTriangle, CloudDownload, FileJson2, Link2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
   addSource,
   importLocalSource,
+  listServerMirrors,
   listSources,
   removeSource,
   selectJSONFile,
+  setServerMirrorEnabled,
   syncAllSources,
   syncSource,
   toggleSource,
+  type ServerMirror,
   type Source,
+  type SyncStatus,
 } from "../../shared/wails";
 import { PrimaryButton, SecondaryButton, Switch, TextField } from "../../shared/components/controls";
 import { errorMessage, formatDateTime } from "../../shared/utils/format";
@@ -25,16 +29,50 @@ function deriveName(url: string): string {
   }
 }
 
-export function Sources() {
+/** Texto/badge do estado do espelho NO SERVIDOR. */
+function serverStatusBadge(mirror: ServerMirror): { label: string; className: string } {
+  switch (mirror.last_status) {
+    case "ok":
+      return { label: "Pronta", className: "border-success/40 bg-success/10 text-success" };
+    case "error":
+      return { label: "Erro na sync do servidor", className: "border-error/40 bg-error/10 text-error" };
+    case "queued":
+    case "syncing":
+      return { label: "Sincronizando no servidor", className: "border-primary-glow/40 bg-primary/20 text-secondary-soft" };
+    default:
+      return {
+        label: "Aguardando 1ª sync no servidor",
+        className: "border-warning/40 bg-warning/10 text-warning",
+      };
+  }
+}
+
+function isAlreadyRunningError(err: unknown): boolean {
+  return errorMessage(err).includes("já está em andamento");
+}
+
+interface SourcesProps {
+  /** Estado autoritativo da sincronização (shell/App: eventos + GetSyncStatus). */
+  syncStatus?: SyncStatus | null;
+  /** Incrementa a cada sources:sync-finished: recarrega listas/contadores na hora. */
+  refreshTick?: number;
+}
+
+export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
   const [sources, setSources] = useState<Source[]>([]);
+  const [serverMirrors, setServerMirrors] = useState<ServerMirror[]>([]);
   const [loading, setLoading] = useState(true);
+  const [serverLoading, setServerLoading] = useState(true);
+  const [serverError, setServerError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [syncing, setSyncing] = useState<Record<string, boolean>>({});
   const [syncingAll, setSyncingAll] = useState(false);
+  const [togglingSlug, setTogglingSlug] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -48,11 +86,49 @@ export function Sources() {
     }
   }, []);
 
+  const loadServerMirrors = useCallback(async () => {
+    setServerLoading(true);
+    try {
+      setServerMirrors(await listServerMirrors());
+      setServerError(null);
+    } catch (err) {
+      setServerError(errorMessage(err));
+    } finally {
+      setServerLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadServerMirrors();
+  }, [load, loadServerMirrors]);
+
+  // Cada fonte terminada (sucesso ou erro) recarrega contadores e listas
+  // imediatamente — sem precisar trocar de tela e voltar.
+  useEffect(() => {
+    if (refreshTick > 0) {
+      void load();
+      void loadServerMirrors();
+    }
+  }, [refreshTick, load, loadServerMirrors]);
 
   const totalItems = sources.reduce((acc, source) => acc + source.items_count, 0);
+
+  // Fontes do próprio servidor aparecem SOMENTE na seção do servidor.
+  const serverURLs = new Set(serverMirrors.map((m) => m.mirror_url.replace(/\/$/, "").toLowerCase()));
+  const manualSources = sources.filter((s) => !serverURLs.has(s.url.replace(/\/$/, "").toLowerCase()));
+
+  const statusRunning = syncStatus?.running ?? false;
+  const anySyncing = statusRunning || syncingAll || Object.values(syncing).some(Boolean);
+  const isSyncingSource = (id: string) =>
+    Boolean(syncing[id]) || (statusRunning && syncStatus?.current_source_id === id);
+  const syncAllLabel = statusRunning
+    ? syncStatus?.syncing_all && (syncStatus.total_sources ?? 0) > 0
+      ? `Sincronizando ${syncStatus.completed_sources}/${syncStatus.total_sources}…`
+      : "Sincronizando…"
+    : syncingAll
+      ? "Sincronizando…"
+      : "Sincronizar Tudo";
 
   const handleAdd = async () => {
     const trimmedURL = url.trim();
@@ -73,6 +149,7 @@ export function Sources() {
   };
 
   const handleImportLocal = async () => {
+    setImporting(true);
     setError(null);
     setNotice(null);
     try {
@@ -84,6 +161,8 @@ export function Sources() {
     } catch (err) {
       setError(errorMessage(err));
       await load();
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -97,6 +176,31 @@ export function Sources() {
     }
   };
 
+  const handleServerToggle = async (mirror: ServerMirror, enabled: boolean) => {
+    setTogglingSlug(mirror.slug);
+    setError(null);
+    setNotice(null);
+    setServerMirrors((prev) =>
+      prev.map((item) => (item.slug === mirror.slug ? { ...item, enabled } : item)),
+    );
+    try {
+      await setServerMirrorEnabled(mirror.slug, mirror.name, mirror.mirror_url, enabled);
+      setNotice(
+        enabled
+          ? `Fonte "${mirror.name}" ativada — sincronizando em segundo plano.`
+          : `Fonte "${mirror.name}" desativada neste aparelho.`,
+      );
+      await load();
+      await loadServerMirrors();
+    } catch (err) {
+      setError(errorMessage(err));
+      await load();
+      await loadServerMirrors();
+    } finally {
+      setTogglingSlug(null);
+    }
+  };
+
   const handleSync = async (source: Source) => {
     setSyncing((prev) => ({ ...prev, [source.id]: true }));
     setNotice(null);
@@ -107,7 +211,11 @@ export function Sources() {
         `Fonte "${source.name}" sincronizada: ${result.items_count} itens, ${result.resolved} resolvidos, ${result.cache_hits} do cache local.`,
       );
     } catch (err) {
-      setError(errorMessage(err));
+      if (isAlreadyRunningError(err)) {
+        setNotice("Já existe uma sincronização em andamento — acompanhe o progresso na tela.");
+      } else {
+        setError(errorMessage(err));
+      }
     } finally {
       setSyncing((prev) => ({ ...prev, [source.id]: false }));
       await load();
@@ -123,10 +231,15 @@ export function Sources() {
       const total = results.reduce((acc, item) => acc + item.items_count, 0);
       setNotice(`${results.length} fontes sincronizadas (${numberPtBR.format(total)} itens no total).`);
     } catch (err) {
-      setError(errorMessage(err));
+      if (isAlreadyRunningError(err)) {
+        setNotice("Sincronização já em andamento — o progresso é exibido em tempo real.");
+      } else {
+        setError(errorMessage(err));
+      }
     } finally {
       setSyncingAll(false);
       await load();
+      await loadServerMirrors();
     }
   };
 
@@ -155,11 +268,87 @@ export function Sources() {
             URLs de fontes e magnets nunca saem desta máquina — só títulos sanitizados vão ao servidor.
           </p>
         </div>
-        <PrimaryButton disabled={syncingAll} onClick={() => void handleSyncAll()}>
-          <RefreshCw size={16} className={syncingAll ? "animate-spin" : undefined} />
-          {syncingAll ? "Sincronizando…" : "Sincronizar Todas"}
+        <PrimaryButton disabled={anySyncing} onClick={() => void handleSyncAll()}>
+          <RefreshCw size={16} className={anySyncing ? "animate-spin" : undefined} />
+          {syncAllLabel}
         </PrimaryButton>
       </div>
+
+      {notice && (
+        <p className="rounded-control border border-success/40 bg-success/10 px-gutter-lg py-gutter-md text-body-md text-success">
+          {notice}
+        </p>
+      )}
+      {error && (
+        <p className="rounded-control border border-error/40 bg-error/10 px-gutter-lg py-gutter-md text-body-md text-error">
+          {error}
+        </p>
+      )}
+
+      <section className="flex flex-col gap-gutter-md" aria-label="Fontes disponíveis no servidor">
+        <div className="flex flex-wrap items-baseline justify-between gap-gutter-md">
+          <h2 className="flex items-center gap-gutter-sm text-headline-md font-bold text-on-surface">
+            <CloudDownload size={19} className="text-secondary-soft" />
+            Fontes Disponíveis no Servidor ({serverMirrors.length})
+          </h2>
+          <p className="text-body-sm text-on-surface-variant">
+            Ative ou desative com um toque — a sincronização roda em segundo plano.
+          </p>
+        </div>
+
+        {serverLoading ? (
+          <p className="py-section text-center text-body-md text-on-surface-variant">Carregando fontes do servidor…</p>
+        ) : serverError ? (
+          <div className="flex flex-col items-center gap-gutter-md rounded-md border border-mesh-border bg-surface p-section text-center">
+            <p className="text-body-md text-error">Não foi possível carregar as fontes do servidor: {serverError}</p>
+            <SecondaryButton onClick={() => void loadServerMirrors()}>
+              <RefreshCw size={14} /> Tentar novamente
+            </SecondaryButton>
+          </div>
+        ) : serverMirrors.length === 0 ? (
+          <p className="rounded-md border border-mesh-border bg-surface p-section text-center text-body-md text-on-surface-variant">
+            Nenhuma fonte disponível no servidor no momento.
+          </p>
+        ) : (
+          serverMirrors.map((mirror) => {
+            const badge = serverStatusBadge(mirror);
+            const toggling = togglingSlug === mirror.slug;
+            return (
+              <article
+                key={mirror.slug}
+                className="flex flex-col gap-gutter-md rounded-md border border-mesh-border bg-surface p-gutter-lg transition-colors hover:border-primary-glow/60"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-gutter-lg">
+                  <div className="flex min-w-0 flex-wrap items-center gap-gutter-md">
+                    <span
+                      className={`rounded-sm border px-2 py-0.5 text-label-sm font-semibold ${badge.className}`}
+                    >
+                      {badge.label}
+                    </span>
+                    <h3 className="truncate text-title-md font-semibold text-on-surface">{mirror.name}</h3>
+                  </div>
+                  <Switch
+                    checked={mirror.enabled}
+                    disabled={toggling}
+                    onChange={(checked) => void handleServerToggle(mirror, checked)}
+                    label={mirror.enabled ? `Desativar fonte ${mirror.name}` : `Ativar fonte ${mirror.name}`}
+                  />
+                </div>
+                <p className="text-body-sm text-on-surface-variant tabular-nums">
+                  <span className="font-mono text-mono-md text-on-surface">
+                    {numberPtBR.format(mirror.item_count)} jogos
+                  </span>{" "}
+                  no servidor •{" "}
+                  {mirror.last_synced_at
+                    ? `Atualizado em ${formatDateTime(mirror.last_synced_at)}`
+                    : "Nunca atualizada no servidor"}
+                  {toggling ? (mirror.enabled ? " • Ativando…" : " • Desativando…") : ""}
+                </p>
+              </article>
+            );
+          })
+        )}
+      </section>
 
       <section className="rounded-md border border-mesh-border bg-surface p-gutter-2xl">
         <h2 className="flex items-center gap-gutter-sm text-headline-md font-bold text-on-surface">
@@ -186,27 +375,16 @@ export function Sources() {
           <PrimaryButton disabled={adding || !url.trim()} onClick={() => void handleAdd()}>
             <Plus size={16} /> {adding ? "Adicionando…" : "Adicionar Fonte"}
           </PrimaryButton>
-          <SecondaryButton onClick={() => void handleImportLocal()}>
-            <FileJson2 size={16} /> Importar JSON Local
+          <SecondaryButton disabled={importing} onClick={() => void handleImportLocal()}>
+            <FileJson2 size={16} /> {importing ? "Importando…" : "Importar JSON Local"}
           </SecondaryButton>
         </div>
       </section>
 
-      {notice && (
-        <p className="rounded-control border border-success/40 bg-success/10 px-gutter-lg py-gutter-md text-body-md text-success">
-          {notice}
-        </p>
-      )}
-      {error && (
-        <p className="rounded-control border border-error/40 bg-error/10 px-gutter-lg py-gutter-md text-body-md text-error">
-          {error}
-        </p>
-      )}
-
-      <section className="flex flex-col gap-gutter-md" aria-label="Fontes cadastradas">
+      <section className="flex flex-col gap-gutter-md" aria-label="Fontes personalizadas">
         <div className="flex flex-wrap items-baseline justify-between gap-gutter-md">
           <h2 className="text-headline-md font-bold text-on-surface">
-            Fontes Cadastradas ({sources.length})
+            Fontes Personalizadas (Manual / JSON Local) ({manualSources.length})
           </h2>
           <p className="font-mono text-mono-md text-on-surface-variant tabular-nums">
             {numberPtBR.format(totalItems)} itens indexados
@@ -215,12 +393,13 @@ export function Sources() {
 
         {loading ? (
           <p className="py-section text-center text-body-md text-on-surface-variant">Carregando fontes…</p>
-        ) : sources.length === 0 ? (
+        ) : manualSources.length === 0 ? (
           <p className="rounded-md border border-mesh-border bg-surface p-section text-center text-body-md text-on-surface-variant">
-            Nenhuma fonte cadastrada. Adicione a URL de um JSON Hydra acima para começar.
+            Nenhuma fonte personalizada. Adicione a URL de um JSON Hydra acima, importe um arquivo
+            local ou ative uma fonte disponível no servidor.
           </p>
         ) : (
-          sources.map((source) => (
+          manualSources.map((source) => (
             <article
               key={source.id}
               className="flex flex-col gap-gutter-md rounded-md border border-mesh-border bg-surface p-gutter-lg transition-colors hover:border-primary-glow/60"
@@ -261,11 +440,11 @@ export function Sources() {
                 <div className="flex gap-gutter-sm">
                   <SecondaryButton
                     className="px-gutter-md py-1.5"
-                    disabled={syncing[source.id]}
+                    disabled={anySyncing || isSyncingSource(source.id)}
                     onClick={() => void handleSync(source)}
                   >
-                    <RefreshCw size={14} className={syncing[source.id] ? "animate-spin" : undefined} />
-                    {syncing[source.id] ? "Sincronizando…" : "Sincronizar"}
+                    <RefreshCw size={14} className={isSyncingSource(source.id) ? "animate-spin" : undefined} />
+                    {isSyncingSource(source.id) ? "Sincronizando…" : "Sincronizar"}
                   </SecondaryButton>
                   <SecondaryButton
                     className="px-gutter-md py-1.5 hover:border-error/50 hover:bg-error/15 hover:text-error"

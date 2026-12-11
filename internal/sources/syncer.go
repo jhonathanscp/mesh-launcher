@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jhonathanscp/mesh-launcher/internal/database/repository"
@@ -20,7 +22,72 @@ const (
 	maxSourceBytes = 50 << 20 // 50 MB
 	batchSize      = 50       // lote máximo de POST /catalog/resolve
 	fetchTimeout   = 30 * time.Second
+	// resolveBatchTimeout envelopa CADA lote de POST /catalog/resolve: sem
+	// teto por lote, uma resposta travada do servidor mantinha a promise do
+	// Wails pendente para sempre (spinner infinito na tela de Fontes).
+	resolveBatchTimeout = 180 * time.Second
 )
+
+// Eventos de sincronização emitidos pelo Syncer via EventEmitter (a UI só
+// consome; o estado autoritativo é consultável via Status()/GetSyncStatus).
+const (
+	EventSyncStarted  = "sources:sync-started"
+	EventSyncProgress = "sources:sync-progress"
+	EventSyncFinished = "sources:sync-finished"
+)
+
+// ErrSyncAlreadyRunning indica que outra sincronização (geral ou de fonte)
+// já está em andamento — o single-flight nunca roda duas em paralelo.
+var ErrSyncAlreadyRunning = errors.New("sources: uma sincronização já está em andamento")
+
+// EventEmitter é a interface de emissão injetada por app.go (internal/
+// nunca importa o runtime do Wails diretamente).
+type EventEmitter interface {
+	Emit(eventName string, data ...any)
+}
+
+// TokenProvider fornece o JWT do mesh-server SOMENTE para downloads cujo
+// host coincide com o servidor configurado (nunca para fontes de terceiros).
+type TokenProvider interface {
+	AccessTokenForRequest(ctx context.Context) (string, error)
+	ForceRefreshAccessToken(ctx context.Context) (string, error)
+}
+
+// SyncEvent é o payload dos eventos sources:sync-*.
+type SyncEvent struct {
+	SourceID         string `json:"source_id"`
+	SourceName       string `json:"source_name"`
+	SyncingAll       bool   `json:"syncing_all"`
+	Phase            string `json:"phase"` // downloading|resolving|finished
+	Success          bool   `json:"success"`
+	ItemsCount       int    `json:"items_count"`
+	Resolved         int    `json:"resolved"`
+	CacheHits        int    `json:"cache_hits"`
+	Unresolved       int    `json:"unresolved"`
+	CompletedSources int    `json:"completed_sources"`
+	TotalSources     int    `json:"total_sources"`
+	PendingTitles    int    `json:"pending_titles,omitempty"`
+	ResolvedTitles   int    `json:"resolved_titles,omitempty"`
+	Error            string `json:"error,omitempty"`
+}
+
+// SyncStatus é o estado autoritativo da sincronização, consultável via
+// binding GetSyncStatus mesmo se a UI trocou de aba no meio do processo.
+type SyncStatus struct {
+	Running           bool   `json:"running"`
+	SyncingAll        bool   `json:"syncing_all"`
+	CurrentSourceID   string `json:"current_source_id"`
+	CurrentSourceName string `json:"current_source_name"`
+	Phase             string `json:"phase"`
+	CompletedSources  int    `json:"completed_sources"`
+	TotalSources      int    `json:"total_sources"`
+	ItemsCount        int    `json:"items_count"`
+	Resolved          int    `json:"resolved"`
+	Unresolved        int    `json:"unresolved"`
+	LastError         string `json:"last_error,omitempty"`
+	StartedAt         string `json:"started_at,omitempty"`
+	FinishedAt        string `json:"finished_at,omitempty"`
+}
 
 // TitleResolver é a fatia do serverclient usada pelo sincronizador.
 type TitleResolver interface {
@@ -49,6 +116,30 @@ type Syncer struct {
 	// utlsClient é o override da tentativa 2 usado em testes;
 	// em produção fica nil e o cliente utls real é montado sob demanda.
 	utlsClient *http.Client
+
+	emitter EventEmitter
+	tokens  TokenProvider
+	// serverBaseURL é o host do mesh-server; só URLs nesse host recebem JWT.
+	serverBaseURL string
+
+	// Estado da sincronização em andamento (single-flight + Status()).
+	mu               sync.Mutex
+	running          bool
+	runKind          string // "one" | "all"
+	done             chan struct{}
+	currentID        string
+	currentName      string
+	phase            string
+	completedSources int
+	totalSources     int
+	lastItems        int
+	lastResolved     int
+	lastUnresolved   int
+	lastError        string
+	startedAt        time.Time
+	finishedAt       time.Time
+	lastAllResults   []SyncResult
+	lastAllErr       error
 }
 
 func NewSyncer(sources *repository.SourcesRepository, catalog *repository.CatalogRepository, resolver TitleResolver) *Syncer {
@@ -68,6 +159,177 @@ func NewSyncerWithHTTPClient(sources *repository.SourcesRepository, catalog *rep
 	return s
 }
 
+// WithEventEmitter injeta o emissor de eventos (app.go) e retorna o Syncer.
+func (s *Syncer) WithEventEmitter(emitter EventEmitter) *Syncer {
+	s.emitter = emitter
+	return s
+}
+
+// WithTokenProvider injeta o provedor de JWT do mesh-server (serverclient).
+func (s *Syncer) WithTokenProvider(tokens TokenProvider) *Syncer {
+	s.tokens = tokens
+	return s
+}
+
+// SetServerBaseURL define o host do mesh-server cujas URLs recebem JWT.
+func (s *Syncer) SetServerBaseURL(baseURL string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.serverBaseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+}
+
+func (s *Syncer) serverBaseURLValue() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.serverBaseURL
+}
+
+// Status devolve o estado corrente da sincronização (running=false quando
+// ocioso, inclusive logo após qualquer término — sucesso ou erro).
+func (s *Syncer) Status() SyncStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := SyncStatus{
+		Running:           s.running,
+		SyncingAll:        s.running && s.runKind == "all",
+		CurrentSourceID:   s.currentID,
+		CurrentSourceName: s.currentName,
+		Phase:             s.phase,
+		CompletedSources:  s.completedSources,
+		TotalSources:      s.totalSources,
+		ItemsCount:        s.lastItems,
+		Resolved:          s.lastResolved,
+		Unresolved:        s.lastUnresolved,
+		LastError:         s.lastError,
+	}
+	if !s.startedAt.IsZero() {
+		st.StartedAt = s.startedAt.UTC().Format(time.RFC3339)
+	}
+	if !s.finishedAt.IsZero() {
+		st.FinishedAt = s.finishedAt.UTC().Format(time.RFC3339)
+	}
+	return st
+}
+
+// WaitForIdle aguarda o fim da sincronização em andamento (se houver).
+func (s *Syncer) WaitForIdle(ctx context.Context) error {
+	for {
+		s.mu.Lock()
+		if !s.running {
+			s.mu.Unlock()
+			return nil
+		}
+		done := s.done
+		s.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (s *Syncer) emit(eventName string, ev SyncEvent) {
+	if s.emitter != nil {
+		s.emitter.Emit(eventName, ev)
+	}
+}
+
+// tryStartRun tenta assumir o slot único de sincronização. Retorna o canal
+// de conclusão e started=false se outra execução já está em andamento.
+func (s *Syncer) tryStartRun(kind, sourceID, sourceName string, total int) (chan struct{}, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running {
+		return s.done, false
+	}
+	s.running = true
+	s.runKind = kind
+	s.done = make(chan struct{})
+	s.currentID = sourceID
+	s.currentName = sourceName
+	s.phase = "downloading"
+	s.completedSources = 0
+	s.totalSources = total
+	s.lastItems, s.lastResolved, s.lastUnresolved = 0, 0, 0
+	s.lastError = ""
+	s.startedAt = time.Now().UTC()
+	s.finishedAt = time.Time{}
+	s.lastAllResults, s.lastAllErr = nil, nil
+	return s.done, true
+}
+
+// finishRun encerra o slot único SEMPRE (chamar via defer nos caminhos
+// públicos): libera o canal dos participantes, persiste o cache do SyncAll e,
+// para execuções gerais, emite sources:sync-finished.
+func (s *Syncer) finishRun(results []SyncResult, err error) {
+	s.mu.Lock()
+	kind := s.runKind
+	done := s.done
+	s.running = false
+	s.finishedAt = time.Now().UTC()
+	if err != nil {
+		s.lastError = truncateErrorText(err.Error(), 500)
+	}
+	completed, total := s.completedSources, s.totalSources
+	if kind == "all" {
+		s.lastAllResults = append([]SyncResult(nil), results...)
+		s.lastAllErr = err
+	}
+	s.mu.Unlock()
+	if done != nil {
+		close(done)
+	}
+	if kind == "all" {
+		ev := SyncEvent{
+			SyncingAll: true, Phase: "finished", Success: err == nil,
+			CompletedSources: completed, TotalSources: total,
+		}
+		if err != nil {
+			ev.Error = err.Error()
+		}
+		s.emit(EventSyncFinished, ev)
+	}
+}
+
+func (s *Syncer) setCurrent(id, name, phase string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.currentID, s.currentName, s.phase = id, name, phase
+}
+
+func (s *Syncer) setPhase(phase string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.phase = phase
+}
+
+func (s *Syncer) incCompleted() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.completedSources++
+}
+
+func (s *Syncer) noteResult(res *SyncResult) {
+	if res == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastItems += res.ItemsCount
+	s.lastResolved += res.Resolved
+	s.lastUnresolved += res.Unresolved
+}
+
+func (s *Syncer) currentEvent(phase string) SyncEvent {
+	st := s.Status()
+	return SyncEvent{
+		SourceID: st.CurrentSourceID, SourceName: st.CurrentSourceName,
+		SyncingAll: st.SyncingAll, Phase: phase,
+		CompletedSources: st.CompletedSources, TotalSources: st.TotalSources,
+	}
+}
+
 // SyncSourceByID carrega a fonte pelo ID e a sincroniza.
 func (s *Syncer) SyncSourceByID(ctx context.Context, sourceID string) (*SyncResult, error) {
 	src, err := s.sources.GetByID(ctx, sourceID)
@@ -77,14 +339,48 @@ func (s *Syncer) SyncSourceByID(ctx context.Context, sourceID string) (*SyncResu
 	return s.SyncSource(ctx, src)
 }
 
-// SyncSource baixa, persiste e resolve uma fonte.
+// SyncSource baixa, persiste e resolve uma fonte (slot único: se outra
+// sincronização está em andamento, retorna ErrSyncAlreadyRunning).
 func (s *Syncer) SyncSource(ctx context.Context, src *repository.Source) (*SyncResult, error) {
 	if !src.Enabled {
 		return nil, fmt.Errorf("sources: fonte %q está pausada", src.ID)
 	}
+	_, started := s.tryStartRun("one", src.ID, src.Name, 1)
+	if !started {
+		return nil, ErrSyncAlreadyRunning
+	}
+	res, err := s.syncOne(ctx, src, false)
+	s.finishRun(nil, err)
+	return res, err
+}
+
+// syncOne executa UMA fonte assumindo que o slot já foi adquirido pelo
+// chamador. Emite sources:sync-started/finished (com defer — o estado de
+// "sincronizando" termina sempre, sucesso ou erro) e mantém Status() fiel.
+func (s *Syncer) syncOne(ctx context.Context, src *repository.Source, syncingAll bool) (res *SyncResult, err error) {
+	s.setCurrent(src.ID, src.Name, "downloading")
+	started := s.currentEvent("downloading")
+	started.SyncingAll = syncingAll || started.SyncingAll
+	s.emit(EventSyncStarted, started)
+	defer func() {
+		s.incCompleted()
+		ev := s.currentEvent("finished")
+		ev.SyncingAll = syncingAll
+		ev.Success = err == nil
+		if res != nil {
+			ev.ItemsCount = res.ItemsCount
+			ev.Resolved = res.Resolved
+			ev.CacheHits = res.CacheHits
+			ev.Unresolved = res.Unresolved
+			s.noteResult(res)
+		}
+		if err != nil {
+			ev.Error = err.Error()
+		}
+		s.emit(EventSyncFinished, ev)
+	}()
 
 	var data []byte
-	var err error
 	if isFileURL(src.URL) {
 		// Fonte importada de arquivo local: relê do disco (sem rede).
 		data, err = readLocalSourceFile(src.URL)
@@ -95,18 +391,22 @@ func (s *Syncer) SyncSource(ctx context.Context, src *repository.Source) (*SyncR
 		s.markError(ctx, src.ID, err)
 		return nil, err
 	}
-	parsed, err := parseHydraBytes(data)
+	var parsed *ParsedSource
+	parsed, err = parseHydraBytes(data)
 	if err != nil {
 		s.markError(ctx, src.ID, err)
 		return nil, err
 	}
-	return s.persistAndResolve(ctx, src, parsed)
+	res, err = s.persistAndResolve(ctx, src, parsed)
+	return res, err
 }
 
 // SyncSourceFromBytes sincroniza a partir de um payload já em memória
 // (ex.: arquivo JSON importado localmente), reutilizando a mesma
-// transação SQLite e a resolução em lotes de 50 títulos.
-func (s *Syncer) SyncSourceFromBytes(ctx context.Context, sourceID string, payload []byte) (*SyncResult, error) {
+// transação SQLite e a resolução em lotes de 50 títulos. Aguarda uma
+// sincronização em andamento terminar antes de assumir o slot (ação
+// síncrona iniciada pelo usuário, ex.: importar arquivo).
+func (s *Syncer) SyncSourceFromBytes(ctx context.Context, sourceID string, payload []byte) (res *SyncResult, err error) {
 	src, err := s.sources.GetByID(ctx, sourceID)
 	if err != nil {
 		return nil, err
@@ -119,7 +419,33 @@ func (s *Syncer) SyncSourceFromBytes(ctx context.Context, sourceID string, paylo
 		s.markError(ctx, src.ID, err)
 		return nil, err
 	}
-	return s.persistAndResolve(ctx, src, parsed)
+	for {
+		if werr := s.WaitForIdle(ctx); werr != nil {
+			return nil, werr
+		}
+		if _, started := s.tryStartRun("one", src.ID, src.Name, 1); started {
+			break
+		}
+	}
+	defer func() { s.finishRun(nil, err) }()
+	s.setCurrent(src.ID, src.Name, "resolving")
+	ev := s.currentEvent("resolving")
+	s.emit(EventSyncStarted, ev)
+	defer func() {
+		s.incCompleted()
+		fin := s.currentEvent("finished")
+		fin.Success = err == nil
+		if res != nil {
+			fin.ItemsCount, fin.Resolved, fin.CacheHits, fin.Unresolved = res.ItemsCount, res.Resolved, res.CacheHits, res.Unresolved
+			s.noteResult(res)
+		}
+		if err != nil {
+			fin.Error = err.Error()
+		}
+		s.emit(EventSyncFinished, fin)
+	}()
+	res, err = s.persistAndResolve(ctx, src, parsed)
+	return res, err
 }
 
 // persistAndResolve grava os itens em uma transação e resolve os títulos
@@ -151,6 +477,7 @@ func (s *Syncer) persistAndResolve(ctx context.Context, src *repository.Source, 
 	}
 
 	result := &SyncResult{SourceID: src.ID, ItemsCount: len(items), SyncedAt: syncedAt}
+	s.setPhase("resolving")
 	if err := s.resolvePending(ctx, result); err != nil {
 		s.markError(ctx, src.ID, err)
 		return result, err
@@ -159,26 +486,65 @@ func (s *Syncer) persistAndResolve(ctx context.Context, src *repository.Source, 
 }
 
 // SyncAll sincroniza todas as fontes habilitadas, continuando após falhas.
-func (s *Syncer) SyncAll(ctx context.Context) ([]SyncResult, error) {
-	all, err := s.sources.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	results := []SyncResult{}
-	var errs []error
-	for i := range all {
-		if !all[i].Enabled {
-			continue
+// Single-flight: se um SyncAll já está em andamento, o chamador aguarda a
+// MESMA execução e recebe seus resultados (nunca roda em paralelo); se uma
+// sincronização individual está em andamento, retorna ErrSyncAlreadyRunning.
+func (s *Syncer) SyncAll(ctx context.Context) (results []SyncResult, err error) {
+	var enabled []repository.Source
+	for {
+		s.mu.Lock()
+		if s.running {
+			kind, done := s.runKind, s.done
+			s.mu.Unlock()
+			if kind != "all" {
+				return nil, ErrSyncAlreadyRunning
+			}
+			select {
+			case <-done:
+				s.mu.Lock()
+				cached := append([]SyncResult(nil), s.lastAllResults...)
+				cachedErr := s.lastAllErr
+				s.mu.Unlock()
+				if cached == nil {
+					cached = []SyncResult{}
+				}
+				return cached, cachedErr
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		}
-		res, err := s.SyncSource(ctx, &all[i])
+		s.mu.Unlock()
+
+		all, lerr := s.sources.List(ctx)
+		if lerr != nil {
+			return nil, lerr
+		}
+		enabled = enabled[:0]
+		for i := range all {
+			if all[i].Enabled {
+				enabled = append(enabled, all[i])
+			}
+		}
+		if _, started := s.tryStartRun("all", "", "", len(enabled)); started {
+			break
+		}
+		// Perdeu a corrida para outra goroutine: volta ao loop e junta-se a ela.
+	}
+
+	results = []SyncResult{}
+	defer func() { s.finishRun(results, err) }()
+	var errs []error
+	for i := range enabled {
+		res, serr := s.syncOne(ctx, &enabled[i], true)
 		if res != nil {
 			results = append(results, *res)
 		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("fonte %q (%s): %w", all[i].Name, all[i].URL, err))
+		if serr != nil {
+			errs = append(errs, fmt.Errorf("fonte %q (%s): %w", enabled[i].Name, enabled[i].URL, serr))
 		}
 	}
-	return results, errors.Join(errs...)
+	err = errors.Join(errs...)
+	return results, err
 }
 
 func (s *Syncer) markError(ctx context.Context, sourceID string, err error) {
@@ -193,9 +559,9 @@ func (s *Syncer) markError(ctx context.Context, sourceID string, err error) {
 // Antes, doFetch descartava corpo e cabeçalhos, restando apenas o
 // status — o que escondia o Managed Challenge por trás de um "HTTP 403".
 type fetchMeta struct {
-	cfMitigated  string
-	cfRay        string
-	contentType  string
+	cfMitigated   string
+	cfRay         string
+	contentType   string
 	challengeBody bool // corpo contém a página de desafio (_cf_chl_opt / "Just a moment...")
 }
 
@@ -240,18 +606,47 @@ func (s *Syncer) fetchSourceBytes(ctx context.Context, rawURL string) ([]byte, e
 		client = newBrowserHTTPClient()
 	}
 
+	// JWT do mesh-server SOMENTE quando a URL pertence ao próprio servidor
+	// (espelhos /mirrors/{slug}.json privados). Fontes manuais de terceiros
+	// nunca recebem o token.
+	var token string
+	useAuth := s.tokens != nil && s.isServerURL(rawURL)
+	if useAuth {
+		tok, terr := s.tokens.AccessTokenForRequest(ctx)
+		if terr != nil {
+			return nil, terr
+		}
+		token = tok
+	}
+
 	attemptCtx, cancel := context.WithTimeout(ctx, fetchTimeout)
-	data, status, meta, err := s.doFetch(attemptCtx, client, rawURL)
+	data, status, meta, err := s.doFetch(attemptCtx, client, rawURL, token)
 	cancel()
 	if err == nil && status == http.StatusOK {
 		return data, nil
+	}
+
+	if status == http.StatusUnauthorized && useAuth {
+		// Token expirado/revogado no download do espelho: refresh único e
+		// nova tentativa com o access token renovado.
+		newTok, rerr := s.tokens.ForceRefreshAccessToken(ctx)
+		if rerr != nil {
+			return nil, rerr
+		}
+		token = newTok
+		retryCtx, rcancel := context.WithTimeout(ctx, fetchTimeout)
+		data, status, meta, err = s.doFetch(retryCtx, client, rawURL, token)
+		rcancel()
+		if err == nil && status == http.StatusOK {
+			return data, nil
+		}
 	}
 
 	if status == http.StatusForbidden && isHTTPSURL(rawURL) {
 		fallback, ferr := s.fallbackClient()
 		if ferr == nil {
 			fctx, fcancel := context.WithTimeout(ctx, fetchTimeout)
-			fdata, fstatus, fmeta, ferr2 := s.doFetch(fctx, fallback, rawURL)
+			fdata, fstatus, fmeta, ferr2 := s.doFetch(fctx, fallback, rawURL, token)
 			fcancel()
 			if ferr2 == nil && fstatus == http.StatusOK {
 				return fdata, nil
@@ -323,6 +718,38 @@ func truncateErrorText(s string, max int) string {
 	return s[:max] + "…"
 }
 
+// isServerURL reports whether rawURL points to the configured mesh-server
+// (same scheme + effective host:port). Only then may the JWT be attached.
+func (s *Syncer) isServerURL(rawURL string) bool {
+	base := s.serverBaseURLValue()
+	if strings.TrimSpace(base) == "" {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	b, err := url.Parse(base)
+	if err != nil || b.Host == "" {
+		return false
+	}
+	return hostKey(u) == hostKey(b)
+}
+
+func hostKey(u *url.URL) string {
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
+}
+
 func isHTTPSURL(rawURL string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawURL)), "https://")
 }
@@ -340,12 +767,17 @@ func (s *Syncer) fallbackClient() (*http.Client, error) {
 // (nil, status, meta, nil) preservando Cf-Mitigated/CF-Ray/Content-Type e
 // a detecção da página de desafio no corpo; em 200 devolve os bytes
 // (respeitando o teto de 50 MB).
-func (s *Syncer) doFetch(ctx context.Context, client *http.Client, rawURL string) ([]byte, int, fetchMeta, error) {
+func (s *Syncer) doFetch(ctx context.Context, client *http.Client, rawURL string, token string) ([]byte, int, fetchMeta, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, 0, fetchMeta{}, err
 	}
 	applyBrowserHeaders(req)
+	if token != "" {
+		// Apenas chamado com token para URLs do próprio mesh-server
+		// (ver isServerURL em fetchSourceBytes).
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -396,14 +828,17 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 		return nil
 	}
 
+	// Cache local em O(1) por título via índice único (antes: varredura
+	// completa do cache para CADA título pendente — custo dominante em
+	// bases grandes, percebido como "sincronizando" sem progresso).
+	index, err := s.catalog.NormalizedTitleIndex(ctx)
+	if err != nil {
+		return err
+	}
 	misses := []string{}
 	for _, title := range pending {
-		cached, err := s.catalog.GetByNormalizedTitle(ctx, title)
-		if err != nil && !errors.Is(err, repository.ErrNotFound) {
-			return err
-		}
-		if cached != nil {
-			if _, err := s.sources.SetAppIDByNormalizedTitle(ctx, title, cached.SteamAppID); err != nil {
+		if appID, hit := index[title]; hit {
+			if _, err := s.sources.SetAppIDByNormalizedTitle(ctx, title, appID); err != nil {
 				return err
 			}
 			result.CacheHits++
@@ -417,6 +852,14 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 		return nil
 	}
 
+	emitProgress := func() {
+		ev := s.currentEvent("resolving")
+		ev.PendingTitles = len(misses)
+		ev.ResolvedTitles = result.CacheHits + result.Resolved
+		s.emit(EventSyncProgress, ev)
+	}
+	emitProgress()
+
 	totalBatches := (len(misses) + batchSize - 1) / batchSize
 	failedBatches := 0
 	var firstResolveErr error
@@ -424,9 +867,20 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 		end := min(start+batchSize, len(misses))
 		batch := misses[start:end]
 
-		resp, err := s.resolver.ResolveTitles(ctx, batch)
+		// Timeout POR LOTE: uma resposta travada não pode pendurar a
+		// sincronização inteira (era a causa do spinner infinito).
+		batchCtx, cancel := context.WithTimeout(ctx, resolveBatchTimeout)
+		resp, err := s.resolver.ResolveTitles(batchCtx, batch)
+		cancel()
 		result.ResolverCalls++
 		if err != nil {
+			if serverclient.IsAuthError(err) {
+				// Sessão expirada/revogada: insistir nos lotes restantes
+				// só repetiria o mesmo 401 — interromper já, com o erro
+				//-classificado para a UI voltar ao login.
+				result.Unresolved += len(batch) + (len(misses) - end)
+				return fmt.Errorf("sources: resolução de títulos interrompida por sessão inválida no mesh-server: %w", err)
+			}
 			// Resiliência parcial: a falha de um lote não interrompe os
 			// seguintes. Os lotes bem-sucedidos já foram persistidos;
 			// ao final, last_error recebe apenas o resumo da falha.
@@ -463,6 +917,7 @@ func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
 				return err
 			}
 		}
+		emitProgress()
 	}
 	if failedBatches > 0 {
 		// Apenas o resumo vai para last_error (via markError no chamador);

@@ -161,6 +161,40 @@ func (r *CatalogRepository) GetByNormalizedTitle(ctx context.Context, normalized
 	return r.GetByAppID(ctx, found.appID)
 }
 
+// NormalizedTitleIndex constrói, em uma única varredura, o mapa de títulos
+// normalizados (e slugs com espaços) → steam_app_id do cache local. O
+// sincronizador o usa para resolver pendentes em O(1) por título, em vez de
+// varrer a tabela inteira para cada título pendente (O(pendentes × cache)).
+func (r *CatalogRepository) NormalizedTitleIndex(ctx context.Context) (map[string]int64, error) {
+	rows, err := r.db.QueryContext(ctx, "SELECT steam_app_id, title, slug FROM catalog_cache")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var appID int64
+		var title, slug string
+		if err := rows.Scan(&appID, &title, &slug); err != nil {
+			return nil, err
+		}
+		if key := normalizeKey(title); key != "" {
+			if _, exists := out[key]; !exists {
+				out[key] = appID
+			}
+		}
+		if key := strings.ReplaceAll(slug, "-", " "); key != "" {
+			if _, exists := out[key]; !exists {
+				out[key] = appID
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // normalizeKey aplica a mesma redução usada na comparação de títulos:
 // minúsculas, pontuação vira espaço, espaços colapsados.
 func normalizeKey(s string) string {

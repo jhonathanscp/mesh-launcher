@@ -458,3 +458,160 @@ func TestChangePasswordAndDeleteSnapshot(t *testing.T) {
 		t.Errorf("DeleteSnapshot: %v", err)
 	}
 }
+
+const refreshOKBody = `{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}`
+
+func TestResolveTitlesSendsAuthAndRefreshesOn401(t *testing.T) {
+	var seenAuth []string
+	var mu sync.Mutex
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/auth/refresh", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			RefreshToken string `json:"refresh_token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.RefreshToken != "valid-refresh" {
+			writeErr(w, 401, "UNAUTHORIZED", "refresh inválido")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(refreshOKBody))
+	})
+	mux.HandleFunc("POST /api/v1/catalog/resolve", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+		mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer new-access" {
+			writeErr(w, 401, "UNAUTHORIZED", "access expirado")
+			return
+		}
+		writeJSON(t, w, 200, map[string]any{
+			"resolved":   map[string]any{},
+			"unresolved": []string{"cyberpunk 2077"},
+		})
+	})
+
+	store := &fakeTokenStore{access: "expired-access", refresh: "valid-refresh"}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, store)
+
+	resp, err := client.ResolveTitles(context.Background(), []string{"cyberpunk 2077"})
+	if err != nil {
+		t.Fatalf("ResolveTitles autenticado com refresh: %v", err)
+	}
+	if len(resp.Unresolved) != 1 {
+		t.Fatalf("resposta inesperada: %+v", resp)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenAuth) != 2 || seenAuth[0] != "Bearer expired-access" || seenAuth[1] != "Bearer new-access" {
+		t.Errorf("Authorization enviado = %v, want [expired new-access]", seenAuth)
+	}
+}
+
+func TestRefreshFailureClearsSessionTokens(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, 401, "UNAUTHORIZED", "token revogado")
+	})
+	mux.HandleFunc("POST /api/v1/auth/refresh", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, 401, "UNAUTHORIZED", "refresh revogado")
+	})
+
+	store := &fakeTokenStore{access: "old-access", refresh: "bad-refresh"}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, store)
+
+	_, err := client.GetMe(context.Background())
+	if !errors.Is(err, serverclient.ErrUnauthorized) {
+		t.Fatalf("GetMe err=%v, want ErrUnauthorized", err)
+	}
+	if !serverclient.IsAuthError(err) {
+		t.Errorf("IsAuthError(%v) = false, want true", err)
+	}
+	if store.AccessToken() != "" || store.RefreshToken() != "" {
+		t.Errorf("tokens deveriam ser limpos após refresh rejeitado: %q/%q", store.AccessToken(), store.RefreshToken())
+	}
+	if client.HasSession() {
+		t.Error("HasSession deveria ser false após limpeza")
+	}
+}
+
+func TestListAvailableMirrorsWithAuthRefresh(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/auth/refresh", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(refreshOKBody))
+	})
+	mux.HandleFunc("GET /api/v1/mirrors", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer new-access" {
+			writeErr(w, 401, "UNAUTHORIZED", "access expirado")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"mirrors":[` +
+			`{"id":"m1","slug":"fitgirl","name":"FitGirl Repacks","mirror_path":"/mirrors/fitgirl.json",` +
+			`"last_status":"ok","item_count":42,"file_size_bytes":1234,"last_synced_at":"2026-12-10T12:00:00Z","etag":"abc"},` +
+			`{"id":"m2","slug":"dodi","name":"DODI Repacks","mirror_path":"/mirrors/dodi.json",` +
+			`"last_status":"pending","item_count":0,"file_size_bytes":0,"last_synced_at":null,"etag":""}` +
+			`]}`))
+	})
+
+	store := &fakeTokenStore{access: "expired-access", refresh: "valid-refresh"}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, store)
+
+	mirrors, err := client.ListAvailableMirrors(context.Background())
+	if err != nil {
+		t.Fatalf("ListAvailableMirrors: %v", err)
+	}
+	if len(mirrors) != 2 || mirrors[0].Slug != "fitgirl" || mirrors[0].MirrorPath != "/mirrors/fitgirl.json" ||
+		mirrors[0].ItemCount != 42 || mirrors[0].LastSyncedAt == nil || mirrors[1].LastSyncedAt != nil {
+		t.Fatalf("espelhos inesperados: %+v", mirrors)
+	}
+}
+
+func TestListAvailableMirrorsWithoutSessionIsAuthError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/mirrors", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, 401, "UNAUTHORIZED", "token ausente")
+	})
+
+	store := &fakeTokenStore{}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, store)
+
+	_, err := client.ListAvailableMirrors(context.Background())
+	if !serverclient.IsAuthError(err) {
+		t.Fatalf("sem sessão err=%v, want IsAuthError true", err)
+	}
+	if !errors.Is(err, serverclient.ErrUnauthorized) {
+		t.Errorf("err=%v, want ErrUnauthorized", err)
+	}
+}
+
+func TestRequestTimeoutPreventsHang(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(2 * time.Second)
+		writeJSON(t, w, 200, map[string]string{"status": "ok", "database": "connected", "timestamp": "2026-12-09T04:30:00Z"})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, &fakeTokenStore{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := client.Health(ctx)
+	if err == nil {
+		t.Fatal("Health contra servidor travado deveria falhar por timeout")
+	}
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+		t.Errorf("Health demorou %v com timeout de 100ms configurado", elapsed)
+	}
+}

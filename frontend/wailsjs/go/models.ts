@@ -94,6 +94,74 @@ export namespace main {
 	        this.auto_cloud_save = source["auto_cloud_save"];
 	    }
 	}
+	export class ServerMirror {
+	    id: string;
+	    slug: string;
+	    name: string;
+	    mirror_path: string;
+	    mirror_url: string;
+	    last_status: string;
+	    item_count: number;
+	    file_size_bytes: number;
+	    last_synced_at?: string;
+	    etag: string;
+	    enabled: boolean;
+	    source_id?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ServerMirror(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.slug = source["slug"];
+	        this.name = source["name"];
+	        this.mirror_path = source["mirror_path"];
+	        this.mirror_url = source["mirror_url"];
+	        this.last_status = source["last_status"];
+	        this.item_count = source["item_count"];
+	        this.file_size_bytes = source["file_size_bytes"];
+	        this.last_synced_at = source["last_synced_at"];
+	        this.etag = source["etag"];
+	        this.enabled = source["enabled"];
+	        this.source_id = source["source_id"];
+	    }
+	}
+	export class SessionStatus {
+	    authenticated: boolean;
+	    validated: boolean;
+	    user?: serverclient.User;
+	
+	    static createFrom(source: any = {}) {
+	        return new SessionStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.authenticated = source["authenticated"];
+	        this.validated = source["validated"];
+	        this.user = this.convertValues(source["user"], serverclient.User);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 
 }
 
@@ -571,6 +639,42 @@ export namespace sources {
 	        this.unresolved = source["unresolved"];
 	        this.resolver_calls = source["resolver_calls"];
 	        this.synced_at = source["synced_at"];
+	    }
+	}
+	export class SyncStatus {
+	    running: boolean;
+	    syncing_all: boolean;
+	    current_source_id: string;
+	    current_source_name: string;
+	    phase: string;
+	    completed_sources: number;
+	    total_sources: number;
+	    items_count: number;
+	    resolved: number;
+	    unresolved: number;
+	    last_error?: string;
+	    started_at?: string;
+	    finished_at?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SyncStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.running = source["running"];
+	        this.syncing_all = source["syncing_all"];
+	        this.current_source_id = source["current_source_id"];
+	        this.current_source_name = source["current_source_name"];
+	        this.phase = source["phase"];
+	        this.completed_sources = source["completed_sources"];
+	        this.total_sources = source["total_sources"];
+	        this.items_count = source["items_count"];
+	        this.resolved = source["resolved"];
+	        this.unresolved = source["unresolved"];
+	        this.last_error = source["last_error"];
+	        this.started_at = source["started_at"];
+	        this.finished_at = source["finished_at"];
 	    }
 	}
 

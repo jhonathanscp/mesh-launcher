@@ -109,6 +109,39 @@ type GameDetails struct {
 	UpdatedAt      time.Time `json:"updated_at"`
 }
 
+// CatalogSyncItem — um item leve de GET /api/v1/catalog/sync.
+type CatalogSyncItem struct {
+	AppID           int64    `json:"app_id"`
+	Name            string   `json:"name"`
+	NormalizedName  string   `json:"normalized_name"`
+	CoverURL        string   `json:"cover_url"`
+	HeaderURL       string   `json:"header_url"`
+	Genres          []string `json:"genres"`
+	PopularityScore float64  `json:"popularity_score"`
+	ReleaseYear     *int64   `json:"release_year"`
+	SavePathsWin    []string `json:"save_paths_win"`
+	SavePathsLinux  []string `json:"save_paths_linux"`
+	UpdatedAt       string   `json:"updated_at"`
+}
+
+// CatalogSyncPage — resposta de GET /api/v1/catalog/sync (200).
+type CatalogSyncPage struct {
+	Items       []CatalogSyncItem `json:"items"`
+	HasMore     bool              `json:"has_more"`
+	NextAfterID int64             `json:"next_after_id"`
+	ServerTime  string            `json:"server_time"`
+}
+
+// CatalogSyncResult é o resultado de SyncCatalog já com ETag/304 resolvidos.
+type CatalogSyncResult struct {
+	Items       []CatalogSyncItem
+	HasMore     bool
+	NextAfterID int64
+	ServerTime  string
+	ETag        string
+	NotModified bool
+}
+
 // LibraryItem — item de GET /api/v1/library.
 type LibraryItem struct {
 	SteamAppID      int64      `json:"steam_app_id"`

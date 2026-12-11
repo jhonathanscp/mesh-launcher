@@ -111,6 +111,38 @@ export interface ServerMirror {
   local_items_count: number;
 }
 
+/** Card do Explorar unificado (binding GetExploreGames, 100% catálogo local). */
+export interface ExploreGame {
+  steam_app_id: number;
+  name: string;
+  normalized_name: string;
+  cover_url: string;
+  header_url: string;
+  banner_url: string;
+  genres: string[];
+  popularity_score: number;
+  release_year?: number;
+  save_paths_win: string[];
+  save_paths_linux: string[];
+  active_sources: number;
+  active_options: number;
+  updated_at: string;
+}
+
+export interface ExplorePage {
+  items: ExploreGame[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** Payload de catalog:sync-started|finished. */
+export interface CatalogSyncEvent {
+  phase: string;
+  items: number;
+  error?: string;
+}
+
 /** Estado da sessão para o auth gate (binding GetSessionStatus). */
 export interface SessionStatus {
   authenticated: boolean;
@@ -249,6 +281,14 @@ interface WailsAppBindings {
   SyncSource(id: string): Promise<SyncResult>;
   SyncAllSources(): Promise<SyncResult[]>;
   GetSyncStatus(): Promise<SyncStatus>;
+  SyncCatalog(): Promise<number>;
+  GetExploreGames(
+    query: string,
+    genre: string,
+    onlyWithSources: boolean,
+    limit: number,
+    offset: number,
+  ): Promise<ExplorePage>;
   ListServerMirrors(): Promise<ServerMirror[]>;
   SetServerMirrorEnabled(
     slug: string,
@@ -374,6 +414,20 @@ export async function syncAllSources(): Promise<SyncResult[]> {
 
 export async function getSyncStatus(): Promise<SyncStatus> {
   return getBindings().GetSyncStatus();
+}
+
+export async function syncCatalog(): Promise<number> {
+  return getBindings().SyncCatalog();
+}
+
+export async function getExploreGames(
+  query: string,
+  genre: string,
+  onlyWithSources: boolean,
+  limit: number,
+  offset: number,
+): Promise<ExplorePage> {
+  return getBindings().GetExploreGames(query, genre, onlyWithSources, limit, offset);
 }
 
 export async function listServerMirrors(): Promise<ServerMirror[]> {
@@ -580,6 +634,17 @@ export function onSourcesSyncProgress(callback: (event: SyncEvent) => void): () 
 
 export function onSourcesSyncFinished(callback: (event: SyncEvent) => void): () => void {
   return onWailsEvent(SOURCES_SYNC_FINISHED_EVENT, (data) => callback(data as SyncEvent));
+}
+
+export const CATALOG_SYNC_STARTED_EVENT = "catalog:sync-started";
+export const CATALOG_SYNC_FINISHED_EVENT = "catalog:sync-finished";
+
+export function onCatalogSyncStarted(callback: (event: CatalogSyncEvent) => void): () => void {
+  return onWailsEvent(CATALOG_SYNC_STARTED_EVENT, (data) => callback(data as CatalogSyncEvent));
+}
+
+export function onCatalogSyncFinished(callback: (event: CatalogSyncEvent) => void): () => void {
+  return onWailsEvent(CATALOG_SYNC_FINISHED_EVENT, (data) => callback(data as CatalogSyncEvent));
 }
 
 /** Sessão expirada/revogada (401/403 no refresh): voltar ao login. */

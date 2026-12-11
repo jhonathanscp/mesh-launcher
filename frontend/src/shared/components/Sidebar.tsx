@@ -12,6 +12,7 @@ interface SidebarProps {
   user: User | null;
   serverOnline: boolean | null;
   syncStatus?: SyncStatus | null;
+  catalogSyncing?: boolean;
 }
 
 function syncIndicatorText(status: SyncStatus): string {
@@ -62,7 +63,7 @@ function NavItem({ active, onClick, icon, label, badge }: NavItemProps) {
 }
 
 /** Sidebar persistente (220px, #11111A) com navegação e conta resumida. */
-export function Sidebar({ view, onNavigate, activeDownloads, user, serverOnline, syncStatus }: SidebarProps) {
+export function Sidebar({ view, onNavigate, activeDownloads, user, serverOnline, syncStatus, catalogSyncing }: SidebarProps) {
   return (
     <aside className="flex w-[220px] shrink-0 flex-col justify-between border-r border-mesh-border bg-surface">
       <div>
@@ -97,6 +98,12 @@ export function Sidebar({ view, onNavigate, activeDownloads, user, serverOnline,
             icon={<Network size={20} />}
             label="Fontes"
           />
+          {catalogSyncing && !syncStatus?.running && (
+            <p className="flex items-center gap-gutter-sm px-gutter-md pt-1 text-body-sm text-on-surface-variant" role="status">
+              <RefreshCw size={13} className="shrink-0 animate-spin text-secondary-soft" aria-hidden="true" />
+              <span className="truncate">Atualizando catálogo…</span>
+            </p>
+          )}
           {syncStatus?.running && (
             <p className="flex items-center gap-gutter-sm px-gutter-md pt-1 text-body-sm text-on-surface-variant" role="status">
               <RefreshCw size={13} className="shrink-0 animate-spin text-secondary-soft" aria-hidden="true" />

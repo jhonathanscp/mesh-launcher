@@ -210,10 +210,7 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
     try {
       const result = await syncSource(source.id);
       setNotice(
-        `Fonte "${source.name}" sincronizada: ${result.items_count} itens, ${result.resolved} resolvidos, ${result.cache_hits} do cache local.` +
-          (result.pending_titles > 0
-            ? ` ${numberPtBR.format(result.pending_titles)} títulos ainda aguardam metadados e serão resolvidos nas próximas sincronizações.`
-            : ""),
+        `Fonte "${source.name}" sincronizada: ${result.items_count} itens, ${result.resolved} títulos vinculados ao catálogo local.`,
       );
     } catch (err) {
       if (isAlreadyRunningError(err)) {
@@ -234,13 +231,7 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
     try {
       const results = await syncAllSources();
       const total = results.reduce((acc, item) => acc + item.items_count, 0);
-      const pending = results.reduce((acc, item) => acc + item.pending_titles, 0);
-      setNotice(
-        `${results.length} fontes sincronizadas (${numberPtBR.format(total)} itens no total).` +
-          (pending > 0
-            ? ` ${numberPtBR.format(pending)} títulos ainda aguardam metadados e serão resolvidos nas próximas sincronizações.`
-            : ""),
-      );
+      setNotice(`${results.length} fontes sincronizadas (${numberPtBR.format(total)} itens no total).`);
     } catch (err) {
       if (isAlreadyRunningError(err)) {
         setNotice("Sincronização já em andamento — o progresso é exibido em tempo real.");
@@ -293,12 +284,6 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
       {error && (
         <p className="rounded-control border border-error/40 bg-error/10 px-gutter-lg py-gutter-md text-body-md text-error">
           {error}
-        </p>
-      )}
-      {!statusRunning && syncStatus && syncStatus.pending_titles > 0 && (
-        <p className="rounded-control border border-warning/40 bg-warning/10 px-gutter-lg py-gutter-md text-body-md text-warning">
-          {numberPtBR.format(syncStatus.pending_titles)} títulos ainda aguardam metadados no servidor —
-          serão resolvidos gradualmente nas próximas sincronizações (a indexação dos jogos já está completa).
         </p>
       )}
 

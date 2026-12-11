@@ -80,7 +80,7 @@ func newTestApp(t *testing.T, handler http.Handler) *App {
 		downloads: repository.NewDownloads(db),
 		library:   repository.NewLibrary(db),
 	}
-	app.syncer = sources.NewSyncer(app.sources, app.catalog, app.client).
+	app.syncer = sources.NewSyncer(app.sources, app.catalog).
 		WithTokenProvider(app.client)
 	app.syncer.SetServerBaseURL(srv.URL)
 	return app
@@ -128,6 +128,24 @@ func authMux() http.Handler {
 		_, _ = w.Write([]byte(`{"mirrors":[{"id":"m1","slug":"fitgirl","name":"FitGirl Repacks",` +
 			`"mirror_path":"/mirrors/fitgirl.json","last_status":"ok","item_count":7,"file_size_bytes":999,` +
 			`"last_synced_at":"2026-12-10T12:00:00Z","etag":"abc123"}]}`))
+	})
+	mux.HandleFunc("GET /api/v1/catalog/sync", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer access-test" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(401)
+			fmt.Fprint(w, `{"error":{"code":"UNAUTHORIZED","message":"token inválido"}}`)
+			return
+		}
+		w.Header().Set("ETag", `"cat-v1"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[` +
+			`{"app_id":555,"name":"Imported Game","normalized_name":"imported game","cover_url":"cover555","header_url":"header555","genres":["RPG"],"popularity_score":10,"release_year":2024,"save_paths_win":[],"save_paths_linux":[],"updated_at":"2026-12-10T00:00:00Z"},` +
+			`{"app_id":777,"name":"Mirror Game","normalized_name":"mirror game","cover_url":"cover777","header_url":"header777","genres":["Ação"],"popularity_score":20,"release_year":2025,"save_paths_win":[],"save_paths_linux":[],"updated_at":"2026-12-10T01:00:00Z"}` +
+			`],"has_more":false,"next_after_id":0,"server_time":"2026-12-10T02:00:00Z"}`))
+	})
+	mux.HandleFunc("GET /api/v1/catalog/{appId}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"steam_app_id":555,"title":"Imported Game","slug":"imported-game","cover_url":"cover555","banner_url":"header555","screenshots":["ss1"],"description":"Descricao completa do jogo","developer":"Dev","release_year":2024,"genres":["RPG"],"save_paths_win":[],"save_paths_linux":[],"updated_at":"2026-12-10T00:00:00Z"}`))
 	})
 	mux.HandleFunc("GET /mirrors/fitgirl.json", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -291,8 +309,18 @@ func TestAppImportLocalSource(t *testing.T) {
 	}
 
 	// Re-sincronizar a fonte file:// lê o arquivo de novo (sem rede).
-	if _, err := app.SyncSource(created.ID); err != nil {
-		t.Fatalf("SyncSource de fonte local: %v", err)
+	// A sincronização automática do login pode estar em andamento
+	// (single-flight): tenta até ela terminar.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, err := app.SyncSource(created.ID)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, sources.ErrSyncAlreadyRunning) || time.Now().After(deadline) {
+			t.Fatalf("SyncSource de fonte local: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 
 	if _, err := app.ImportLocalSource("", filepath.Join(t.TempDir(), "nao-existe.json")); err == nil {
@@ -469,5 +497,48 @@ func TestAppWindowControlsSafeWithoutWindow(t *testing.T) {
 	}
 	if err := app.PauseAllDownloads(); err == nil {
 		t.Error("PauseAllDownloads sem provider deveria retornar erro")
+	}
+}
+
+func TestAppSyncCatalogExploreAndOnDemandDetails(t *testing.T) {
+	app := newTestApp(t, authMux())
+	ctx := context.Background()
+
+	if _, err := app.Login("jogador@exemplo.com", "SenhaForte123!"); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+
+	// SyncCatalog grava os 2 jogos do mux no catalog_cache local.
+	n, err := app.SyncCatalog()
+	if err != nil {
+		t.Fatalf("SyncCatalog: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("SyncCatalog gravou %d jogos, want 2", n)
+	}
+	if since, ok, _ := app.catalog.GetCatalogMeta(ctx, "catalog_last_synced_at"); !ok || since != "2026-12-10T01:00:00Z" {
+		t.Errorf("watermark = %q ok=%v, want 2026-12-10T01:00:00Z (maior updated_at)", since, ok)
+	}
+
+	// Explorar: popularidade DESC (777 antes de 555), sem fontes ativas ainda.
+	page, err := app.GetExploreGames("", "", false, 24, 0)
+	if err != nil || page.Total != 2 || len(page.Items) != 2 || page.Items[0].SteamAppID != 777 {
+		t.Fatalf("GetExploreGames = %+v err=%v", page, err)
+	}
+	if page.Items[0].ActiveSources != 0 {
+		t.Errorf("sem fontes ativas, badge deveria ser 0: %+v", page.Items[0])
+	}
+
+	// Detalhe sob demanda: descrição vazia no cache → busca no servidor e salva.
+	detail, err := app.GetCatalogGameDetails(555)
+	if err != nil {
+		t.Fatalf("GetCatalogGameDetails: %v", err)
+	}
+	if detail.Catalog == nil || !strings.Contains(detail.Catalog.Description, "Descricao completa") {
+		t.Fatalf("detalhe não carregou descrição do servidor: %+v", detail.Catalog)
+	}
+	again, err := app.sources.GetGameDetail(ctx, 555)
+	if err != nil || again.Catalog == nil || again.Catalog.Description == "" {
+		t.Fatalf("descrição deveria estar persistida no SQLite: %+v err=%v", again.Catalog, err)
 	}
 }

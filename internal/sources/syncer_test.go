@@ -3,66 +3,39 @@ package sources_test
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/jhonathanscp/mesh-launcher/internal/database"
 	"github.com/jhonathanscp/mesh-launcher/internal/database/repository"
-	"github.com/jhonathanscp/mesh-launcher/internal/serverclient"
 	"github.com/jhonathanscp/mesh-launcher/internal/sources"
 )
 
-// fakeResolver registra os lotes recebidos e resolve "game NNN" → appID determinístico.
-type fakeResolver struct {
-	mu      sync.Mutex
-	batches [][]string
-	err     error
-}
-
-func (f *fakeResolver) ResolveTitles(ctx context.Context, titles []string) (*serverclient.ResolveResponse, error) {
-	f.mu.Lock()
-	cp := make([]string, len(titles))
-	copy(cp, titles)
-	f.batches = append(f.batches, cp)
-	f.mu.Unlock()
-
-	if f.err != nil {
-		return nil, f.err
+// seedCatalogGames popula o catalog_cache local com "Game 001".."Game NNN"
+// (appIDs 2001..2000+N) — o matching Catalog-First é 100% local contra isto.
+func seedCatalogGames(t *testing.T, repo *repository.CatalogRepository, n int) {
+	t.Helper()
+	games := make([]repository.CatalogGame, 0, n)
+	for i := 1; i <= n; i++ {
+		games = append(games, repository.CatalogGame{
+			SteamAppID:         int64(2000 + i),
+			Title:              fmt.Sprintf("Game %03d", i),
+			Slug:               fmt.Sprintf("game-%03d", i),
+			CoverURL:           "https://example.invalid/cover.jpg",
+			BannerURL:          "https://example.invalid/banner.jpg",
+			GenresJSON:         `["RPG"]`,
+			SavePathsWinJSON:   `["%USERPROFILE%\\Saved Games\\Game"]`,
+			SavePathsLinuxJSON: `["~/.local/share/Saves"]`,
+		})
 	}
-	resp := &serverclient.ResolveResponse{Resolved: map[string]serverclient.ResolvedGame{}}
-	for _, title := range titles {
-		n, _ := strconv.Atoi(title[strings.LastIndex(title, " ")+1:])
-		year := int64(2020)
-		resp.Resolved[title] = serverclient.ResolvedGame{
-			SteamAppID:     int64(2000 + n),
-			Title:          title,
-			Slug:           strings.ReplaceAll(title, " ", "-"),
-			CoverURL:       "https://example.invalid/cover.jpg",
-			BannerURL:      "https://example.invalid/banner.jpg",
-			Genres:         []string{"RPG"},
-			ReleaseYear:    &year,
-			SavePathsWin:   []string{`%USERPROFILE%\Saved Games\Game`},
-			SavePathsLinux: []string{"~/.local/share/Saves"},
-		}
+	if err := repo.UpsertBatch(context.Background(), games); err != nil {
+		t.Fatal(err)
 	}
-	return resp, nil
-}
-
-func (f *fakeResolver) batchSizes() []int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	sizes := make([]int, len(f.batches))
-	for i, b := range f.batches {
-		sizes[i] = len(b)
-	}
-	return sizes
 }
 
 func openTestDB(t *testing.T) *sql.DB {
@@ -107,13 +80,13 @@ func countRows(t *testing.T, db *sql.DB, query string, args ...any) int {
 	return n
 }
 
-func TestSyncerBatchesOver50AndPersists(t *testing.T) {
+func TestSyncerMatchesLocallyAndPersists(t *testing.T) {
 	db := openTestDB(t)
 	defer db.Close()
 	ctx := context.Background()
 	sourcesRepo := repository.NewSources(db)
 	catalogRepo := repository.NewCatalog(db)
-	resolver := &fakeResolver{}
+	seedCatalogGames(t, catalogRepo, 75)
 
 	srv := hydraServer(t, 75)
 	src := &repository.Source{Name: "Fonte Teste", URL: srv.URL, Enabled: true}
@@ -121,16 +94,13 @@ func TestSyncerBatchesOver50AndPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, resolver)
+	syncer := sources.NewSyncer(sourcesRepo, catalogRepo)
 	result, err := syncer.SyncSource(ctx, src)
 	if err != nil {
 		t.Fatalf("SyncSource: %v", err)
 	}
-	if result.ItemsCount != 75 || result.Resolved != 75 || result.ResolverCalls != 2 {
+	if result.ItemsCount != 75 || result.Resolved != 75 || result.PendingTitles != 0 || result.ResolverCalls != 0 {
 		t.Errorf("resultado inesperado: %+v", result)
-	}
-	if sizes := resolver.batchSizes(); len(sizes) != 2 || sizes[0] != 50 || sizes[1] != 25 {
-		t.Errorf("lotes = %v, want [50 25]", sizes)
 	}
 
 	// Persistência: itens, vínculos e cache.
@@ -184,7 +154,7 @@ func TestSyncSourceSendsBrowserHeaders(t *testing.T) {
 	if err := sourcesRepo.Create(ctx, src); err != nil {
 		t.Fatal(err)
 	}
-	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, &fakeResolver{})
+	syncer := sources.NewSyncer(sourcesRepo, catalogRepo)
 	if _, err := syncer.SyncSource(ctx, src); err != nil {
 		t.Fatalf("SyncSource: %v", err)
 	}
@@ -223,8 +193,8 @@ func TestSyncSourceFromBytes(t *testing.T) {
 	if err := sourcesRepo.Create(ctx, src); err != nil {
 		t.Fatal(err)
 	}
-	resolver := &fakeResolver{}
-	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, resolver)
+	seedCatalogGames(t, catalogRepo, 2)
+	syncer := sources.NewSyncer(sourcesRepo, catalogRepo)
 
 	payload := []byte(`{"name":"Local","downloads":[
 		{"title":"Game 001 [FitGirl Repack]","uris":["magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"uploadDate":"","fileSize":"1 GB"},
@@ -251,7 +221,7 @@ func TestSyncSourceFromBytes(t *testing.T) {
 	}
 }
 
-func TestSyncerCacheHitSkipsResolver(t *testing.T) {
+func TestSyncerLocalMatchLinksCachedGame(t *testing.T) {
 	db := openTestDB(t)
 	defer db.Close()
 	ctx := context.Background()
@@ -279,28 +249,20 @@ func TestSyncerCacheHitSkipsResolver(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resolver := &fakeResolver{}
-	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, resolver)
+	syncer := sources.NewSyncer(sourcesRepo, catalogRepo)
 	result, err := syncer.SyncSource(ctx, src)
 	if err != nil {
 		t.Fatalf("SyncSource: %v", err)
 	}
-	if result.CacheHits != 1 || result.Resolved != 1 {
-		t.Errorf("resultado = %+v, want 1 cache hit + 1 resolvido", result)
-	}
-	for _, batch := range resolver.batches {
-		for _, title := range batch {
-			if title == "cached game" {
-				t.Errorf("título em cache NÃO deveria ir ao resolver: %v", batch)
-			}
-		}
+	if result.Resolved != 1 || result.PendingTitles != 1 {
+		t.Errorf("resultado = %+v, want 1 vinculado local + 1 sem correspondência no catálogo", result)
 	}
 	if n := countRows(t, db, "SELECT COUNT(*) FROM source_items WHERE steam_app_id = 42"); n != 1 {
 		t.Errorf("item do cache deveria estar vinculado ao appID 42, count=%d", n)
 	}
 }
 
-func TestSyncerOfflineResolverKeepsItemsAndMarksError(t *testing.T) {
+func TestSyncerUnmatchedItemsPersistWithoutError(t *testing.T) {
 	db := openTestDB(t)
 	defer db.Close()
 	ctx := context.Background()
@@ -313,21 +275,22 @@ func TestSyncerOfflineResolverKeepsItemsAndMarksError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resolver := &fakeResolver{err: serverclient.ErrOffline}
-	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, resolver)
+	// Catálogo local vazio: nenhum título casa — a sync termina com sucesso,
+	// os itens persistem com app_id NULL e nada bloqueia.
+	syncer := sources.NewSyncer(sourcesRepo, catalogRepo)
 	result, err := syncer.SyncSource(ctx, src)
-	if !errors.Is(err, serverclient.ErrOffline) {
-		t.Fatalf("err = %v, want ErrOffline", err)
+	if err != nil {
+		t.Fatalf("sync sem correspondências no catálogo não deveria falhar: %v", err)
 	}
-	if result == nil || result.ItemsCount != 3 {
-		t.Fatalf("itens deveriam estar persistidos apesar do offline: %+v", result)
+	if result == nil || result.ItemsCount != 3 || result.Resolved != 0 || result.PendingTitles != 3 {
+		t.Fatalf("resultado inesperado: %+v", result)
 	}
 	if n := countRows(t, db, "SELECT COUNT(*) FROM source_items"); n != 3 {
 		t.Errorf("source_items = %d, want 3", n)
 	}
 	updated, _ := sourcesRepo.GetByID(ctx, src.ID)
-	if updated.LastError == nil || *updated.LastError == "" {
-		t.Errorf("last_error deveria estar gravado: %+v", updated)
+	if updated.LastError != nil {
+		t.Errorf("sem correspondências não deve gravar last_error: %+v", updated.LastError)
 	}
 
 	// Fonte pausada não sincroniza.

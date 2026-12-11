@@ -13,7 +13,11 @@ type Source struct {
 	ItemsCount   int     `json:"items_count"`
 	LastSyncedAt *string `json:"last_synced_at,omitempty"`
 	LastError    *string `json:"last_error,omitempty"`
-	CreatedAt    string  `json:"created_at"`
+	// ETag/LastModified são os validadores HTTP da última resposta 200 da
+	// fonte (sync condicional com If-None-Match).
+	ETag         string `json:"etag"`
+	LastModified string `json:"last_modified"`
+	CreatedAt    string `json:"created_at"`
 }
 
 // SourceItem é uma entrada extraída de uma fonte (nunca enviada ao servidor).
@@ -42,7 +46,55 @@ type CatalogGame struct {
 	GenresJSON         string `json:"genres_json"`
 	SavePathsWinJSON   string `json:"save_paths_win_json"`
 	SavePathsLinuxJSON string `json:"save_paths_linux_json"`
-	UpdatedAt          string `json:"updated_at"`
+	// Campos do sync incremental do catálogo (Catalog-First).
+	NormalizedName  string  `json:"normalized_name"`
+	HeaderURL       string  `json:"header_url"`
+	PopularityScore float64 `json:"popularity_score"`
+	UpdatedAt       string  `json:"updated_at"`
+}
+
+// CatalogTitleRow é a linha mínima do catálogo para o matching local.
+type CatalogTitleRow struct {
+	SteamAppID     int64  `json:"steam_app_id"`
+	Title          string `json:"title"`
+	Slug           string `json:"slug"`
+	NormalizedName string `json:"normalized_name"`
+}
+
+// ExploreGame é um card do Explorar unificado (100% catalog_cache), com a
+// contagem de fontes ATIVAS que possuem o jogo já baixado neste aparelho.
+type ExploreGame struct {
+	SteamAppID      int64    `json:"steam_app_id"`
+	Name            string   `json:"name"`
+	NormalizedName  string   `json:"normalized_name"`
+	CoverURL        string   `json:"cover_url"`
+	HeaderURL       string   `json:"header_url"`
+	BannerURL       string   `json:"banner_url"`
+	Genres          []string `json:"genres"`
+	PopularityScore float64  `json:"popularity_score"`
+	ReleaseYear     *int64   `json:"release_year,omitempty"`
+	SavePathsWin    []string `json:"save_paths_win"`
+	SavePathsLinux  []string `json:"save_paths_linux"`
+	ActiveSources   int      `json:"active_sources"`
+	ActiveOptions   int      `json:"active_options"`
+	UpdatedAt       string   `json:"updated_at"`
+}
+
+// ExploreQuery filtra a listagem do Explorar.
+type ExploreQuery struct {
+	Query           string
+	Genre           string // "" = todos
+	OnlyWithSources bool   // somente jogos com >=1 fonte ativa vinculada
+	Limit           int
+	Offset          int
+}
+
+// ExplorePage é uma página do Explorar com o total para paginação.
+type ExplorePage struct {
+	Items  []ExploreGame `json:"items"`
+	Total  int           `json:"total"`
+	Limit  int           `json:"limit"`
+	Offset int           `json:"offset"`
 }
 
 // LibraryGame é um jogo instalado/vinculado nesta máquina.

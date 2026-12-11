@@ -15,29 +15,11 @@ import (
 	"time"
 
 	"github.com/jhonathanscp/mesh-launcher/internal/database/repository"
-	"github.com/jhonathanscp/mesh-launcher/internal/serverclient"
 )
 
 const (
 	maxSourceBytes = 50 << 20 // 50 MB
-	batchSize      = 50       // lote máximo de POST /catalog/resolve
 	fetchTimeout   = 30 * time.Second
-	// resolveBatchTimeout envelopa CADA lote de POST /catalog/resolve: sem
-	// teto por lote, uma resposta travada do servidor mantinha a promise do
-	// Wails pendente para sempre (spinner infinito na tela de Fontes).
-	// 300s porque um lote frio de 50 títulos (Steam com espaçamento de
-	// 1,5s no servidor) legitimamente demora minutos.
-	resolveBatchTimeout = 300 * time.Second
-	// resolveAttemptTTL é a janela do cache negativo local: títulos que o
-	// servidor já respondeu como não-resolvidos não são reenviados dentro
-	// dela (evita re-resolver milhares de títulos a cada abertura).
-	resolveAttemptTTL = 7 * 24 * time.Hour
-	// resolvePassBudgetDefault limita a passada de resolução POR fonte/sync:
-	// baixar + indexar o JSON é rápido (segundos); enriquecer milhares de
-	// títulos frios no servidor leva horas (rate-limit da Steam). A sync
-	// termina ao atingir o orçamento com os títulos restantes pendentes —
-	// a próxima sincronização retoma de onde parou (nada é refeito).
-	resolvePassBudgetDefault = 2 * time.Minute
 )
 
 // Eventos de sincronização emitidos pelo Syncer via EventEmitter (a UI só
@@ -51,6 +33,10 @@ const (
 // ErrSyncAlreadyRunning indica que outra sincronização (geral ou de fonte)
 // já está em andamento — o single-flight nunca roda duas em paralelo.
 var ErrSyncAlreadyRunning = errors.New("sources: uma sincronização já está em andamento")
+
+// ErrSourceNotModified indica que o servidor respondeu 304 ao
+// If-None-Match da fonte: nada a baixar/reprocessar.
+var ErrSourceNotModified = errors.New("sources: fonte não modificada (304)")
 
 // EventEmitter é a interface de emissão injetada por app.go (internal/
 // nunca importa o runtime do Wails diretamente).
@@ -106,11 +92,6 @@ type SyncStatus struct {
 	FinishedAt     string `json:"finished_at,omitempty"`
 }
 
-// TitleResolver é a fatia do serverclient usada pelo sincronizador.
-type TitleResolver interface {
-	ResolveTitles(ctx context.Context, titles []string) (*serverclient.ResolveResponse, error)
-}
-
 // SyncResult resume uma sincronização de fonte.
 type SyncResult struct {
 	SourceID      string `json:"source_id"`
@@ -120,8 +101,8 @@ type SyncResult struct {
 	Unresolved    int    `json:"unresolved"`
 	ResolverCalls int    `json:"resolver_calls"`
 	SyncedAt      string `json:"synced_at"`
-	// PendingTitles: títulos que ainda aguardam resolução (orçamento da
-	// passada esgotado ou lote falho) — retomados na próxima sincronização.
+	// PendingTitles: títulos distintos sem correspondência no catálogo
+	// local nesta passada (ficam com app_id NULL, sem bloquear a sync).
 	PendingTitles int `json:"pending_titles"`
 }
 
@@ -131,7 +112,6 @@ type SyncResult struct {
 type Syncer struct {
 	sources    *repository.SourcesRepository
 	catalog    *repository.CatalogRepository
-	resolver   TitleResolver
 	httpClient *http.Client // tentativa 1 (navegador/HTTP2)
 	// utlsClient é o override da tentativa 2 usado em testes;
 	// em produção fica nil e o cliente utls real é montado sob demanda.
@@ -139,9 +119,6 @@ type Syncer struct {
 
 	emitter EventEmitter
 	tokens  TokenProvider
-	// resolvePassBudget limita a passada de resolução por sync (testes usam
-	// orçamento mínimo para exercitar a parada retomável).
-	resolvePassBudget time.Duration
 	// serverBaseURL é o host do mesh-server; só URLs nesse host recebem JWT.
 	serverBaseURL string
 
@@ -167,27 +144,18 @@ type Syncer struct {
 	lastAllErr       error
 }
 
-func NewSyncer(sources *repository.SourcesRepository, catalog *repository.CatalogRepository, resolver TitleResolver) *Syncer {
+// NewSyncer cria o sincronizador Catalog-First: o matching título→jogo é
+// 100% local contra o catalog_cache (zero chamadas a /catalog/resolve).
+func NewSyncer(sources *repository.SourcesRepository, catalog *repository.CatalogRepository) *Syncer {
 	return &Syncer{
-		sources:           sources,
-		catalog:           catalog,
-		resolver:          resolver,
-		httpClient:        newBrowserHTTPClient(),
-		resolvePassBudget: resolvePassBudgetDefault,
+		sources:    sources,
+		catalog:    catalog,
+		httpClient: newBrowserHTTPClient(),
 	}
 }
 
-// WithResolvePassBudget sobrescreve o orçamento da passada de resolução
-// (testes). Valores <=0 mantêm o padrão.
-func (s *Syncer) WithResolvePassBudget(d time.Duration) *Syncer {
-	if d > 0 {
-		s.resolvePassBudget = d
-	}
-	return s
-}
-
-func NewSyncerWithHTTPClient(sources *repository.SourcesRepository, catalog *repository.CatalogRepository, resolver TitleResolver, hc *http.Client) *Syncer {
-	s := NewSyncer(sources, catalog, resolver)
+func NewSyncerWithHTTPClient(sources *repository.SourcesRepository, catalog *repository.CatalogRepository, hc *http.Client) *Syncer {
+	s := NewSyncer(sources, catalog)
 	if hc != nil {
 		s.httpClient = hc
 	}
@@ -427,11 +395,22 @@ func (s *Syncer) syncOne(ctx context.Context, src *repository.Source, syncingAll
 	}()
 
 	var data []byte
+	var respETag, respLastMod string
 	if isFileURL(src.URL) {
 		// Fonte importada de arquivo local: relê do disco (sem rede).
 		data, err = readLocalSourceFile(src.URL)
 	} else {
-		data, err = s.fetchSourceBytes(ctx, src.URL)
+		data, respETag, respLastMod, err = s.fetchSourceBytes(ctx, src.URL, src.ETag)
+	}
+	if errors.Is(err, ErrSourceNotModified) {
+		// 304: fonte inalterada no servidor — sucesso sem baixar nada,
+		// apenas atualizando last_synced_at.
+		now := time.Now().UTC().Format(time.RFC3339)
+		if merr := s.sources.MarkSourceSynced(ctx, src.ID, now); merr != nil {
+			return nil, merr
+		}
+		res = &SyncResult{SourceID: src.ID, ItemsCount: src.ItemsCount, SyncedAt: now}
+		return res, nil
 	}
 	if err != nil {
 		s.markError(ctx, src.ID, err)
@@ -443,7 +422,10 @@ func (s *Syncer) syncOne(ctx context.Context, src *repository.Source, syncingAll
 		s.markError(ctx, src.ID, err)
 		return nil, err
 	}
-	res, err = s.persistAndResolve(ctx, src, parsed)
+	res, err = s.persistAndMatch(ctx, src, parsed)
+	if err == nil && (respETag != "" || respLastMod != "") {
+		_ = s.sources.SetSourceETag(ctx, src.ID, respETag, respLastMod)
+	}
 	return res, err
 }
 
@@ -474,8 +456,8 @@ func (s *Syncer) SyncSourceFromBytes(ctx context.Context, sourceID string, paylo
 		}
 	}
 	defer func() { s.finishRun(nil, err) }()
-	s.setCurrent(src.ID, src.Name, "resolving")
-	ev := s.currentEvent("resolving")
+	s.setCurrent(src.ID, src.Name, "matching")
+	ev := s.currentEvent("matching")
 	s.emit(EventSyncStarted, ev)
 	defer func() {
 		s.incCompleted()
@@ -490,13 +472,13 @@ func (s *Syncer) SyncSourceFromBytes(ctx context.Context, sourceID string, paylo
 		}
 		s.emit(EventSyncFinished, fin)
 	}()
-	res, err = s.persistAndResolve(ctx, src, parsed)
+	res, err = s.persistAndMatch(ctx, src, parsed)
 	return res, err
 }
 
-// persistAndResolve grava os itens em uma transação e resolve os títulos
-// pendentes (cache local primeiro, depois lotes de 50 no mesh-server).
-func (s *Syncer) persistAndResolve(ctx context.Context, src *repository.Source, parsed *ParsedSource) (*SyncResult, error) {
+// persistAndMatch grava os itens em uma transação e vincula cada título ao
+// catálogo local em memória (matching 100% local, sem rede).
+func (s *Syncer) persistAndMatch(ctx context.Context, src *repository.Source, parsed *ParsedSource) (*SyncResult, error) {
 	items := make([]repository.SourceItem, 0, len(parsed.Downloads))
 	for _, d := range parsed.Downloads {
 		normalized := NormalizeTitle(d.Title)
@@ -523,12 +505,100 @@ func (s *Syncer) persistAndResolve(ctx context.Context, src *repository.Source, 
 	}
 
 	result := &SyncResult{SourceID: src.ID, ItemsCount: len(items), SyncedAt: syncedAt}
-	s.setPhase("resolving")
-	if err := s.resolvePending(ctx, result); err != nil {
+	s.setPhase("matching")
+
+	// Matching 100% local em memória contra o catalog_cache: itens sem
+	// correspondência ficam com app_id NULL e nunca bloqueiam a sync.
+	index, err := s.buildTitleIndex(ctx)
+	if err != nil {
 		s.markError(ctx, src.ID, err)
 		return result, err
 	}
+	matched := map[string]int64{}
+	distinct := map[string]bool{}
+	for _, it := range items {
+		distinct[it.NormalizedTitle] = true
+		if appID, ok := index[it.NormalizedTitle]; ok {
+			matched[it.NormalizedTitle] = appID
+		}
+	}
+	s.noteResolveProgress(len(distinct)-len(matched), len(matched))
+	for title, appID := range matched {
+		if _, err := s.sources.SetAppIDByNormalizedTitle(ctx, title, appID); err != nil {
+			s.markError(ctx, src.ID, err)
+			return result, err
+		}
+	}
+	result.Resolved = len(matched)
+	result.PendingTitles = len(distinct) - len(matched)
+	result.Unresolved = result.PendingTitles
+	ev := s.currentEvent("matching")
+	ev.PendingTitles = result.PendingTitles
+	ev.ResolvedTitles = result.Resolved
+	s.emit(EventSyncProgress, ev)
 	return result, nil
+}
+
+// buildTitleIndex monta normalized_name → app_id a partir do catálogo
+// local. Chaves: nome normalizado do servidor, título canônico passado
+// pelo MESMO sanitizador dos itens crus (NormalizeTitle) e o slug com
+// espaços — cobrindo variações de pontuação/tags dos repacks.
+func (s *Syncer) buildTitleIndex(ctx context.Context) (map[string]int64, error) {
+	rows, err := s.catalog.ListCatalogTitleRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	index := make(map[string]int64, len(rows)*2)
+	add := func(key string, appID int64) {
+		if key == "" {
+			return
+		}
+		if _, exists := index[key]; !exists {
+			index[key] = appID
+		}
+	}
+	for _, row := range rows {
+		add(row.NormalizedName, row.SteamAppID)
+		add(NormalizeTitle(row.Title), row.SteamAppID)
+		add(strings.ReplaceAll(row.Slug, "-", " "), row.SteamAppID)
+		add(serverStyleNormalize(row.Title), row.SteamAppID)
+	}
+	return index, nil
+}
+
+// serverStyleNormalize espelha a normalização canônica do servidor
+// (minúsculas + espaços colapsados), usada como chave extra de matching.
+func serverStyleNormalize(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
+}
+
+// RematchUnlinked religa source_items com app_id NULL aos jogos recém-
+// sincronizados do catálogo. Retorna quantos títulos distintos foram
+// vinculados. É rápido (memória) e nunca chama a rede.
+func (s *Syncer) RematchUnlinked(ctx context.Context) (int, error) {
+	pending, err := s.sources.DistinctNormalizedTitlesWithoutAppID(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if len(pending) == 0 {
+		return 0, nil
+	}
+	index, err := s.buildTitleIndex(ctx)
+	if err != nil {
+		return 0, err
+	}
+	linked := 0
+	for _, title := range pending {
+		appID, ok := index[title]
+		if !ok {
+			continue
+		}
+		if _, err := s.sources.SetAppIDByNormalizedTitle(ctx, title, appID); err != nil {
+			return linked, err
+		}
+		linked++
+	}
+	return linked, nil
 }
 
 // SyncAll sincroniza todas as fontes habilitadas, continuando após falhas.
@@ -646,7 +716,10 @@ func cloudflareChallengeError(rawURL string, status int, meta fetchMeta) error {
 // tenta automaticamente o fallback com fingerprint Chrome via utls.
 // Se ambas as tentativas caírem em Managed Challenge, devolve erro
 // classificado preservando Cf-Mitigated/CF-Ray/Content-Type.
-func (s *Syncer) fetchSourceBytes(ctx context.Context, rawURL string) ([]byte, error) {
+// Quando etag != "", envia If-None-Match: um 304 vira
+// ErrSourceNotModified. Em 200, devolve os ETag/Last-Modified da
+// resposta para persistência local.
+func (s *Syncer) fetchSourceBytes(ctx context.Context, rawURL string, etag string) ([]byte, string, string, error) {
 	client := s.httpClient
 	if client == nil {
 		client = newBrowserHTTPClient()
@@ -660,16 +733,19 @@ func (s *Syncer) fetchSourceBytes(ctx context.Context, rawURL string) ([]byte, e
 	if useAuth {
 		tok, terr := s.tokens.AccessTokenForRequest(ctx)
 		if terr != nil {
-			return nil, terr
+			return nil, "", "", terr
 		}
 		token = tok
 	}
 
 	attemptCtx, cancel := context.WithTimeout(ctx, fetchTimeout)
-	data, status, meta, err := s.doFetch(attemptCtx, client, rawURL, token)
+	data, status, meta, respETag, respLastMod, err := s.doFetch(attemptCtx, client, rawURL, token, etag)
 	cancel()
 	if err == nil && status == http.StatusOK {
-		return data, nil
+		return data, respETag, respLastMod, nil
+	}
+	if err == nil && status == http.StatusNotModified {
+		return nil, "", "", ErrSourceNotModified
 	}
 
 	if status == http.StatusUnauthorized && useAuth {
@@ -677,14 +753,17 @@ func (s *Syncer) fetchSourceBytes(ctx context.Context, rawURL string) ([]byte, e
 		// nova tentativa com o access token renovado.
 		newTok, rerr := s.tokens.ForceRefreshAccessToken(ctx)
 		if rerr != nil {
-			return nil, rerr
+			return nil, "", "", rerr
 		}
 		token = newTok
 		retryCtx, rcancel := context.WithTimeout(ctx, fetchTimeout)
-		data, status, meta, err = s.doFetch(retryCtx, client, rawURL, token)
+		data, status, meta, respETag, respLastMod, err = s.doFetch(retryCtx, client, rawURL, token, etag)
 		rcancel()
 		if err == nil && status == http.StatusOK {
-			return data, nil
+			return data, respETag, respLastMod, nil
+		}
+		if err == nil && status == http.StatusNotModified {
+			return nil, "", "", ErrSourceNotModified
 		}
 	}
 
@@ -692,39 +771,42 @@ func (s *Syncer) fetchSourceBytes(ctx context.Context, rawURL string) ([]byte, e
 		fallback, ferr := s.fallbackClient()
 		if ferr == nil {
 			fctx, fcancel := context.WithTimeout(ctx, fetchTimeout)
-			fdata, fstatus, fmeta, ferr2 := s.doFetch(fctx, fallback, rawURL, token)
+			fdata, fstatus, fmeta, fetag, flastmod, ferr2 := s.doFetch(fctx, fallback, rawURL, token, etag)
 			fcancel()
 			if ferr2 == nil && fstatus == http.StatusOK {
-				return fdata, nil
+				return fdata, fetag, flastmod, nil
+			}
+			if ferr2 == nil && fstatus == http.StatusNotModified {
+				return nil, "", "", ErrSourceNotModified
 			}
 			if ferr2 != nil {
 				if meta.isCloudflareChallenge() {
-					return nil, fmt.Errorf("%w (fallback utls falhou: %v)", cloudflareChallengeError(rawURL, status, meta), ferr2)
+					return nil, "", "", fmt.Errorf("%w (fallback utls falhou: %v)", cloudflareChallengeError(rawURL, status, meta), ferr2)
 				}
-				return nil, fmt.Errorf("sources: fonte %s: HTTP 403 na tentativa com navegador e fallback utls falhou: %w", rawURL, ferr2)
+				return nil, "", "", fmt.Errorf("sources: fonte %s: HTTP 403 na tentativa com navegador e fallback utls falhou: %w", rawURL, ferr2)
 			}
 			effective := fmeta
 			if !effective.isCloudflareChallenge() && meta.isCloudflareChallenge() {
 				effective = meta
 			}
 			if effective.isCloudflareChallenge() {
-				return nil, cloudflareChallengeError(rawURL, fstatus, effective)
+				return nil, "", "", cloudflareChallengeError(rawURL, fstatus, effective)
 			}
-			return nil, fmt.Errorf("sources: fonte %s respondeu HTTP %d na tentativa inicial e no fallback utls", rawURL, fstatus)
+			return nil, "", "", fmt.Errorf("sources: fonte %s respondeu HTTP %d na tentativa inicial e no fallback utls", rawURL, fstatus)
 		}
 		if meta.isCloudflareChallenge() {
-			return nil, fmt.Errorf("%w (fallback utls não pôde ser montado: %v)", cloudflareChallengeError(rawURL, status, meta), ferr)
+			return nil, "", "", fmt.Errorf("%w (fallback utls não pôde ser montado: %v)", cloudflareChallengeError(rawURL, status, meta), ferr)
 		}
-		return nil, fmt.Errorf("sources: fonte %s respondeu HTTP 403 e o fallback utls não pôde ser montado: %w", rawURL, ferr)
+		return nil, "", "", fmt.Errorf("sources: fonte %s respondeu HTTP 403 e o fallback utls não pôde ser montado: %w", rawURL, ferr)
 	}
 
 	if err != nil {
-		return nil, err
+		return nil, "", "", err
 	}
 	if meta.isCloudflareChallenge() {
-		return nil, cloudflareChallengeError(rawURL, status, meta)
+		return nil, "", "", cloudflareChallengeError(rawURL, status, meta)
 	}
-	return nil, fmt.Errorf("sources: fonte %s respondeu HTTP %d", rawURL, status)
+	return nil, "", "", fmt.Errorf("sources: fonte %s respondeu HTTP %d", rawURL, status)
 }
 
 func isFileURL(rawURL string) bool {
@@ -813,10 +895,10 @@ func (s *Syncer) fallbackClient() (*http.Client, error) {
 // (nil, status, meta, nil) preservando Cf-Mitigated/CF-Ray/Content-Type e
 // a detecção da página de desafio no corpo; em 200 devolve os bytes
 // (respeitando o teto de 50 MB).
-func (s *Syncer) doFetch(ctx context.Context, client *http.Client, rawURL string, token string) ([]byte, int, fetchMeta, error) {
+func (s *Syncer) doFetch(ctx context.Context, client *http.Client, rawURL string, token string, etag string) ([]byte, int, fetchMeta, string, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, 0, fetchMeta{}, err
+		return nil, 0, fetchMeta{}, "", "", err
 	}
 	applyBrowserHeaders(req)
 	if token != "" {
@@ -824,16 +906,19 @@ func (s *Syncer) doFetch(ctx context.Context, client *http.Client, rawURL string
 		// (ver isServerURL em fetchSourceBytes).
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, 0, fetchMeta{}, ctx.Err()
+			return nil, 0, fetchMeta{}, "", "", ctx.Err()
 		}
 		// Trunca o texto do erro de transporte: falhas de parse despejam
 		// frames crus na mensagem (ex.: "malformed HTTP response \x00\x00…"),
 		// o que polui a UI. O log completo continua no launcher.log.
-		return nil, 0, fetchMeta{}, fmt.Errorf("sources: baixar fonte %s: %s", rawURL, truncateErrorText(err.Error(), 280))
+		return nil, 0, fetchMeta{}, "", "", fmt.Errorf("sources: baixar fonte %s: %s", rawURL, truncateErrorText(err.Error(), 280))
 	}
 	defer resp.Body.Close()
 
@@ -842,6 +927,8 @@ func (s *Syncer) doFetch(ctx context.Context, client *http.Client, rawURL string
 		cfRay:       resp.Header.Get("CF-RAY"),
 		contentType: resp.Header.Get("Content-Type"),
 	}
+	respETag := resp.Header.Get("ETag")
+	respLastMod := resp.Header.Get("Last-Modified")
 
 	if resp.StatusCode != http.StatusOK {
 		// Lê um trecho do corpo apenas para detectar a página de desafio
@@ -851,197 +938,14 @@ func (s *Syncer) doFetch(ctx context.Context, client *http.Client, rawURL string
 		if strings.Contains(string(snippet), "_cf_chl_opt") || strings.Contains(string(snippet), "Just a moment...") {
 			meta.challengeBody = true
 		}
-		return nil, resp.StatusCode, meta, nil
+		return nil, resp.StatusCode, meta, respETag, respLastMod, nil
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSourceBytes+1))
 	if err != nil {
-		return nil, resp.StatusCode, meta, fmt.Errorf("sources: ler fonte %s: %w", rawURL, err)
+		return nil, resp.StatusCode, meta, respETag, respLastMod, fmt.Errorf("sources: ler fonte %s: %w", rawURL, err)
 	}
 	if len(data) > maxSourceBytes {
-		return nil, resp.StatusCode, meta, fmt.Errorf("sources: fonte %s excede o limite de 50 MB", rawURL)
+		return nil, resp.StatusCode, meta, respETag, respLastMod, fmt.Errorf("sources: fonte %s excede o limite de 50 MB", rawURL)
 	}
-	return data, resp.StatusCode, meta, nil
-}
-
-// resolvePending vincula títulos sem steam_app_id: primeiro o cache local,
-// depois o mesh-server em lotes de até 50 títulos sanitizados.
-func (s *Syncer) resolvePending(ctx context.Context, result *SyncResult) error {
-	pending, err := s.sources.DistinctNormalizedTitlesWithoutAppID(ctx)
-	if err != nil {
-		return err
-	}
-	if len(pending) == 0 {
-		return nil
-	}
-
-	// Cache local em O(1) por título via índice único (antes: varredura
-	// completa do cache para CADA título pendente — custo dominante em
-	// bases grandes, percebido como "sincronizando" sem progresso).
-	index, err := s.catalog.NormalizedTitleIndex(ctx)
-	if err != nil {
-		return err
-	}
-	misses := []string{}
-	for _, title := range pending {
-		if appID, hit := index[title]; hit {
-			if _, err := s.sources.SetAppIDByNormalizedTitle(ctx, title, appID); err != nil {
-				return err
-			}
-			result.CacheHits++
-			continue
-		}
-		misses = append(misses, title)
-	}
-
-	// Cache negativo local (TTL): títulos que o servidor já respondeu como
-	// não-resolvidos dentro da janela não são reenviados — sem isto, toda
-	// abertura re-resolvia milhares de títulos sem match, parecendo um sync
-	// infinito. Falhas de transporte/lote NÃO entram aqui (serão retentadas).
-	cutoff := time.Now().UTC().Add(-resolveAttemptTTL).Format(time.RFC3339)
-	attempted, err := s.sources.AttemptedTitlesSince(ctx, cutoff)
-	if err != nil {
-		return err
-	}
-	if len(attempted) > 0 {
-		kept := make([]string, 0, len(misses))
-		for _, title := range misses {
-			if !attempted[title] {
-				kept = append(kept, title)
-			}
-		}
-		result.Unresolved += len(misses) - len(kept)
-		misses = kept
-	}
-
-	if len(misses) == 0 || s.resolver == nil {
-		result.Unresolved += len(misses)
-		return nil
-	}
-
-	emitProgress := func(remaining int) {
-		resolvedSoFar := result.CacheHits + result.Resolved
-		s.noteResolveProgress(remaining, resolvedSoFar)
-		ev := s.currentEvent("resolving")
-		ev.PendingTitles = remaining
-		ev.ResolvedTitles = resolvedSoFar
-		s.emit(EventSyncProgress, ev)
-	}
-	emitProgress(len(misses))
-
-	budget := s.resolvePassBudget
-	if budget <= 0 {
-		budget = resolvePassBudgetDefault
-	}
-	passStart := time.Now()
-	totalBatches := (len(misses) + batchSize - 1) / batchSize
-	failedBatches := 0
-	failedTitles := 0
-	var firstResolveErr error
-	for start := 0; start < len(misses); start += batchSize {
-		// Orçamento da passada esgotado: termina a sync como sucesso
-		// parcial retomável (indexação já persistida; títulos restantes
-		// ficam pendentes para a próxima sincronização — nunca refeitos).
-		if start > 0 && time.Since(passStart) > budget {
-			result.PendingTitles = (len(misses) - start) + failedTitles
-			emitProgress(len(misses) - start)
-			return nil
-		}
-		end := min(start+batchSize, len(misses))
-		batch := misses[start:end]
-
-		// Timeout POR LOTE: uma resposta travada não pode pendurar a
-		// sincronização inteira (era a causa do spinner infinito).
-		batchCtx, cancel := context.WithTimeout(ctx, resolveBatchTimeout)
-		resp, err := s.resolver.ResolveTitles(batchCtx, batch)
-		cancel()
-		result.ResolverCalls++
-		if err != nil {
-			if serverclient.IsAuthError(err) {
-				// Sessão expirada/revogada: insistir nos lotes restantes
-				// só repetiria o mesmo 401 — interromper já, com o erro
-				// classificado para a UI voltar ao login.
-				result.Unresolved += len(batch) + (len(misses) - end)
-				result.PendingTitles = failedTitles + len(batch) + (len(misses) - end)
-				return fmt.Errorf("sources: resolução de títulos interrompida por sessão inválida no mesh-server: %w", err)
-			}
-			// Resiliência parcial: a falha de um lote não interrompe os
-			// seguintes. Os lotes bem-sucedidos já foram persistidos;
-			// ao final, last_error recebe apenas o resumo da falha.
-			if firstResolveErr == nil {
-				firstResolveErr = err
-			}
-			failedBatches++
-			failedTitles += len(batch)
-			result.Unresolved += len(batch)
-			if end < len(misses) {
-				select {
-				case <-time.After(500 * time.Millisecond):
-				case <-ctx.Done():
-					return fmt.Errorf("sources: falha parcial na resolução de títulos no mesh-server: %d de %d lote(s) falharam (primeiro erro: %w); contexto encerrado (%v)", failedBatches, totalBatches, firstResolveErr, ctx.Err())
-				}
-			}
-			emitProgress(len(misses) - end)
-			continue
-		}
-
-		games := make([]repository.CatalogGame, 0, len(resp.Resolved))
-		notResolved := []string{}
-		for _, normalized := range batch {
-			resolved, ok := resp.Resolved[normalized]
-			if !ok {
-				result.Unresolved++
-				notResolved = append(notResolved, normalized)
-				continue
-			}
-			games = append(games, catalogGameFromResolved(resolved))
-			if _, err := s.sources.SetAppIDByNormalizedTitle(ctx, normalized, resolved.SteamAppID); err != nil {
-				return err
-			}
-			result.Resolved++
-		}
-		if len(games) > 0 {
-			if err := s.catalog.UpsertBatch(ctx, games); err != nil {
-				return err
-			}
-		}
-		if len(notResolved) > 0 {
-			attemptedAt := time.Now().UTC().Format(time.RFC3339)
-			if err := s.sources.MarkResolveAttempted(ctx, notResolved, attemptedAt); err != nil {
-				return err
-			}
-		}
-		emitProgress(len(misses) - end)
-	}
-	result.PendingTitles = failedTitles
-	if failedBatches > 0 {
-		// Apenas o resumo vai para last_error (via markError no chamador);
-		// %w preserva o erro original para errors.Is (ex.: ErrOffline).
-		return fmt.Errorf("sources: falha parcial na resolução de títulos no mesh-server: %d de %d lote(s) de 50 falharam (primeiro erro: %w); os lotes bem-sucedidos foram persistidos", failedBatches, totalBatches, firstResolveErr)
-	}
-	return nil
-}
-
-func catalogGameFromResolved(r serverclient.ResolvedGame) repository.CatalogGame {
-	genres, _ := json.Marshal(orEmpty(r.Genres))
-	winPaths, _ := json.Marshal(orEmpty(r.SavePathsWin))
-	linuxPaths, _ := json.Marshal(orEmpty(r.SavePathsLinux))
-	return repository.CatalogGame{
-		SteamAppID:         r.SteamAppID,
-		Title:              r.Title,
-		Slug:               strings.TrimSpace(r.Slug),
-		CoverURL:           r.CoverURL,
-		BannerURL:          r.BannerURL,
-		ScreenshotsJSON:    "[]",
-		GenresJSON:         string(genres),
-		ReleaseYear:        r.ReleaseYear,
-		SavePathsWinJSON:   string(winPaths),
-		SavePathsLinuxJSON: string(linuxPaths),
-	}
-}
-
-func orEmpty(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
+	return data, resp.StatusCode, meta, respETag, respLastMod, nil
 }

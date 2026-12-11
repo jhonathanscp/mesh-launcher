@@ -182,6 +182,9 @@ export namespace repository {
 	    genres_json: string;
 	    save_paths_win_json: string;
 	    save_paths_linux_json: string;
+	    normalized_name: string;
+	    header_url: string;
+	    popularity_score: number;
 	    updated_at: string;
 	
 	    static createFrom(source: any = {}) {
@@ -202,6 +205,9 @@ export namespace repository {
 	        this.genres_json = source["genres_json"];
 	        this.save_paths_win_json = source["save_paths_win_json"];
 	        this.save_paths_linux_json = source["save_paths_linux_json"];
+	        this.normalized_name = source["normalized_name"];
+	        this.header_url = source["header_url"];
+	        this.popularity_score = source["popularity_score"];
 	        this.updated_at = source["updated_at"];
 	    }
 	}
@@ -257,6 +263,80 @@ export namespace repository {
 	        this.release_year = source["release_year"];
 	        this.repack_count = source["repack_count"];
 	        this.items = this.convertValues(source["items"], SourceItem);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ExploreGame {
+	    steam_app_id: number;
+	    name: string;
+	    normalized_name: string;
+	    cover_url: string;
+	    header_url: string;
+	    banner_url: string;
+	    genres: string[];
+	    popularity_score: number;
+	    release_year?: number;
+	    save_paths_win: string[];
+	    save_paths_linux: string[];
+	    active_sources: number;
+	    active_options: number;
+	    updated_at: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExploreGame(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.steam_app_id = source["steam_app_id"];
+	        this.name = source["name"];
+	        this.normalized_name = source["normalized_name"];
+	        this.cover_url = source["cover_url"];
+	        this.header_url = source["header_url"];
+	        this.banner_url = source["banner_url"];
+	        this.genres = source["genres"];
+	        this.popularity_score = source["popularity_score"];
+	        this.release_year = source["release_year"];
+	        this.save_paths_win = source["save_paths_win"];
+	        this.save_paths_linux = source["save_paths_linux"];
+	        this.active_sources = source["active_sources"];
+	        this.active_options = source["active_options"];
+	        this.updated_at = source["updated_at"];
+	    }
+	}
+	export class ExplorePage {
+	    items: ExploreGame[];
+	    total: number;
+	    limit: number;
+	    offset: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExplorePage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], ExploreGame);
+	        this.total = source["total"];
+	        this.limit = source["limit"];
+	        this.offset = source["offset"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -351,6 +431,8 @@ export namespace repository {
 	    items_count: number;
 	    last_synced_at?: string;
 	    last_error?: string;
+	    etag: string;
+	    last_modified: string;
 	    created_at: string;
 	
 	    static createFrom(source: any = {}) {
@@ -366,6 +448,8 @@ export namespace repository {
 	        this.items_count = source["items_count"];
 	        this.last_synced_at = source["last_synced_at"];
 	        this.last_error = source["last_error"];
+	        this.etag = source["etag"];
+	        this.last_modified = source["last_modified"];
 	        this.created_at = source["created_at"];
 	    }
 	}

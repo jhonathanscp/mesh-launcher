@@ -615,3 +615,92 @@ func TestRequestTimeoutPreventsHang(t *testing.T) {
 		t.Errorf("Health demorou %v com timeout de 100ms configurado", elapsed)
 	}
 }
+
+func syncHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/auth/refresh", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(refreshOKBody))
+	})
+	mux.HandleFunc("GET /api/v1/catalog/sync", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer new-access" {
+			writeErr(w, 401, "UNAUTHORIZED", "access expirado")
+			return
+		}
+		if r.Header.Get("If-None-Match") == `"page1"` {
+			w.Header().Set("ETag", `"page1"`)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		q := r.URL.Query()
+		w.Header().Set("Content-Type", "application/json")
+		if q.Get("after_id") == "200" {
+			w.Header().Set("ETag", `"page2"`)
+			_, _ = w.Write([]byte(`{"items":[{"app_id":300,"name":"Gamma Quest","normalized_name":"gamma quest","cover_url":"c300","header_url":"h300","genres":["RPG"],"popularity_score":3,"release_year":2021,"save_paths_win":[],"save_paths_linux":[],"updated_at":"2026-12-10T00:00:00Z"}],"has_more":false,"next_after_id":0,"server_time":"2026-12-10T02:00:00Z"}`))
+			return
+		}
+		if q.Get("since") == "" {
+			writeErr(w, 400, "BAD_REQUEST", "since esperado neste teste")
+			return
+		}
+		w.Header().Set("ETag", `"page1"`)
+		_, _ = w.Write([]byte(`{"items":[` +
+			`{"app_id":100,"name":"Alpha Game","normalized_name":"alpha game","cover_url":"c100","header_url":"h100","genres":["Ação"],"popularity_score":9,"release_year":2020,"save_paths_win":["%USERPROFILE%\\Saved Games\\Alpha"],"save_paths_linux":[],"updated_at":"2026-12-09T00:00:00Z"},` +
+			`{"app_id":200,"name":"Beta Tactics","normalized_name":"beta tactics","cover_url":"c200","header_url":"h200","genres":["Estratégia"],"popularity_score":5,"release_year":null,"save_paths_win":[],"save_paths_linux":[],"updated_at":"2026-12-09T01:00:00Z"}` +
+			`],"has_more":true,"next_after_id":200,"server_time":"2026-12-10T02:00:00Z"}`))
+	})
+	return mux
+}
+
+func TestSyncCatalogPaginationRefreshAnd304(t *testing.T) {
+	store := &fakeTokenStore{access: "expired-access", refresh: "valid-refresh"}
+	srv := httptest.NewServer(syncHandler())
+	defer srv.Close()
+	client := serverclient.New(srv.URL, store)
+	ctx := context.Background()
+
+	// Página 1 (com refresh automático após 401).
+	p1, err := client.SyncCatalog(ctx, "2026-01-01T00:00:00Z", 0, "")
+	if err != nil {
+		t.Fatalf("SyncCatalog p1: %v", err)
+	}
+	if p1.NotModified || len(p1.Items) != 2 || !p1.HasMore || p1.NextAfterID != 200 || p1.ETag != `"page1"` {
+		t.Fatalf("p1 = %+v", p1)
+	}
+	if p1.Items[0].NormalizedName != "alpha game" || p1.Items[0].PopularityScore != 9 {
+		t.Errorf("item = %+v", p1.Items[0])
+	}
+
+	// Página 2 via cursor.
+	p2, err := client.SyncCatalog(ctx, "2026-01-01T00:00:00Z", p1.NextAfterID, "")
+	if err != nil {
+		t.Fatalf("SyncCatalog p2: %v", err)
+	}
+	if len(p2.Items) != 1 || p2.Items[0].AppID != 300 || p2.HasMore {
+		t.Fatalf("p2 = %+v", p2)
+	}
+
+	// Mesmos parâmetros + ETag guardado → 304.
+	p3, err := client.SyncCatalog(ctx, "2026-01-01T00:00:00Z", 0, p1.ETag)
+	if err != nil {
+		t.Fatalf("SyncCatalog 304: %v", err)
+	}
+	if !p3.NotModified || len(p3.Items) != 0 {
+		t.Fatalf("p3 = %+v, want NotModified sem itens", p3)
+	}
+}
+
+func TestSyncCatalogWithoutSessionIsAuthError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/catalog/sync", func(w http.ResponseWriter, r *http.Request) {
+		writeErr(w, 401, "UNAUTHORIZED", "token ausente")
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, &fakeTokenStore{})
+
+	_, err := client.SyncCatalog(context.Background(), "", 0, "")
+	if !serverclient.IsAuthError(err) {
+		t.Fatalf("sem sessão err=%v, want IsAuthError", err)
+	}
+}

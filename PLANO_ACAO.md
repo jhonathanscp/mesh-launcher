@@ -365,6 +365,17 @@ Todas as tabelas abaixo são criadas na migration inicial `internal/database/mig
 
 ---
 
+### Etapa 8: Catalog-First — catálogo incremental local + matching 100% local
+
+- [x] **Sync incremental do catálogo:** `SyncCatalog` consome `GET /api/v1/catalog/sync` (`since` + cursor `after_id`, `ETag`/`304`, gzip transportado, refresh em 401), com upsert em lote por página em transação única no `catalog_cache` (novas colunas `normalized_name`/`header_url`/`popularity_score`, migration `000003`), FTS5 do catálogo (`catalog_cache_fts`) para busca instantânea e watermark (`catalog_last_synced_at`/`catalog_etag`) em `catalog_meta`. Detalhe completo sob demanda via `GET /catalog/{appId}` (`GetCatalogGameDetails`), persistido após o primeiro acesso.
+- [x] **Matching 100% local (sem `/catalog/resolve`):** a sincronização de fontes parou de enviar lotes de 50 títulos ao vivo — removidos o `TitleResolver`, o cache negativo de tentativas e o aviso de “títulos aguardando metadados”. Após parsear o Hydra, cruza-se em memória `normalized_name (servidor) | NormalizeTitle(nome) | slug` → `app_id` do `catalog_cache` e vincula `source_items` na mesma passada; sem match fica `app_id NULL` sem bloquear nada. `RematchUnlinked` religa pendentes sempre que o catálogo atualiza.
+- [x] **ETag por fonte:** colunas `etag`/`last_modified` em `sources` (migration `000004`); sync HTTP envia `If-None-Match` e um `304` encerra a fonte como sucesso atualizando `last_synced_at` (sem baixar/reprocessar).
+- [x] **Ativar/desativar/remover:** desativar preserva fonte e itens no SQLite (pula syncs automáticas) e filtra `sources.enabled = 1` em todas as contagens/opções/Explorar — as opções somem na hora e voltam ao reativar (com verificação leve via ETag); remover fonte manual apaga fonte + itens em cascata.
+- [x] **Explorar unificado:** uma tela só sobre `catalog_cache` (popularidade DESC, paginação 24/página, hero do catálogo, busca FTS5 Ctrl+K, chips de gênero e toggle “Somente com fontes ativas”); badge de fontes só quando há fonte ativa; detalhe sem fonte ativa mostra a página completa com o estado “Nenhuma das suas fontes ativas possui este jogo” + atalho para Fontes. Acabaram as abas “Minhas Fontes” vs “Servidor” e os cards crus sem capa.
+- [x] **Fluxo de abertura:** login/startup e “Sincronizar Tudo” executam em goroutine única (single-flight): `SyncCatalog` → rematch → lista de espelhos → sync das fontes habilitadas, emitindo `catalog:sync-started/finished` e `sources:sync-*`; Fontes e Explorar atualizam na hora via eventos (sem trocar de tela).
+
+---
+
 ## 7. Definition of Done (DoD) por Etapa
 
 Antes de concluir qualquer etapa no `mesh-launcher`:

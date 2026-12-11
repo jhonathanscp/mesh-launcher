@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -15,12 +16,14 @@ type CatalogRepository struct{ db *sql.DB }
 func NewCatalog(db *sql.DB) *CatalogRepository { return &CatalogRepository{db: db} }
 
 const catalogColumns = `steam_app_id, title, slug, cover_url, banner_url, screenshots_json,
-	description, developer, release_year, genres_json, save_paths_win_json, save_paths_linux_json, updated_at`
+	description, developer, release_year, genres_json, save_paths_win_json, save_paths_linux_json,
+	normalized_name, header_url, popularity_score, updated_at`
 
 func scanCatalog(g *CatalogGame, scan func(...any) error) error {
 	var year sql.NullInt64
 	if err := scan(&g.SteamAppID, &g.Title, &g.Slug, &g.CoverURL, &g.BannerURL, &g.ScreenshotsJSON,
-		&g.Description, &g.Developer, &year, &g.GenresJSON, &g.SavePathsWinJSON, &g.SavePathsLinuxJSON, &g.UpdatedAt); err != nil {
+		&g.Description, &g.Developer, &year, &g.GenresJSON, &g.SavePathsWinJSON, &g.SavePathsLinuxJSON,
+		&g.NormalizedName, &g.HeaderURL, &g.PopularityScore, &g.UpdatedAt); err != nil {
 		return err
 	}
 	if year.Valid {
@@ -54,37 +57,35 @@ func (r *CatalogRepository) Upsert(ctx context.Context, g *CatalogGame) error {
 	if g.SavePathsLinuxJSON == "" {
 		g.SavePathsLinuxJSON = "[]"
 	}
-	_, err := r.db.ExecContext(ctx, `
-		INSERT INTO catalog_cache(steam_app_id, title, slug, cover_url, banner_url, screenshots_json,
-			description, developer, release_year, genres_json, save_paths_win_json, save_paths_linux_json, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(steam_app_id) DO UPDATE SET
-			title = excluded.title, slug = excluded.slug, cover_url = excluded.cover_url,
-			banner_url = excluded.banner_url, screenshots_json = excluded.screenshots_json,
-			description = excluded.description, developer = excluded.developer,
-			release_year = excluded.release_year, genres_json = excluded.genres_json,
-			save_paths_win_json = excluded.save_paths_win_json,
-			save_paths_linux_json = excluded.save_paths_linux_json, updated_at = excluded.updated_at`,
+	_, err := r.db.ExecContext(ctx, catalogUpsertQuery,
 		g.SteamAppID, g.Title, g.Slug, g.CoverURL, g.BannerURL, g.ScreenshotsJSON,
 		g.Description, g.Developer, nullInt64(g.ReleaseYear), g.GenresJSON,
-		g.SavePathsWinJSON, g.SavePathsLinuxJSON, g.UpdatedAt)
+		g.SavePathsWinJSON, g.SavePathsLinuxJSON, g.NormalizedName, g.HeaderURL, g.PopularityScore, g.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("repository: upsert catalog %d: %w", g.SteamAppID, err)
 	}
 	return nil
 }
 
+// catalogUpsertQuery grava a linha inteira, mas PRESERVA descrição e
+// screenshots locais quando os valores novos vêm vazios (sync incremental
+// do catálogo não os carrega; eles só chegam via detalhe sob demanda).
 const catalogUpsertQuery = `
 		INSERT INTO catalog_cache(steam_app_id, title, slug, cover_url, banner_url, screenshots_json,
-			description, developer, release_year, genres_json, save_paths_win_json, save_paths_linux_json, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			description, developer, release_year, genres_json, save_paths_win_json, save_paths_linux_json,
+			normalized_name, header_url, popularity_score, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(steam_app_id) DO UPDATE SET
 			title = excluded.title, slug = excluded.slug, cover_url = excluded.cover_url,
-			banner_url = excluded.banner_url, screenshots_json = excluded.screenshots_json,
-			description = excluded.description, developer = excluded.developer,
+			banner_url = excluded.banner_url,
+			screenshots_json = CASE WHEN excluded.screenshots_json <> '[]' THEN excluded.screenshots_json ELSE catalog_cache.screenshots_json END,
+			description = CASE WHEN excluded.description <> '' THEN excluded.description ELSE catalog_cache.description END,
+			developer = excluded.developer,
 			release_year = excluded.release_year, genres_json = excluded.genres_json,
 			save_paths_win_json = excluded.save_paths_win_json,
-			save_paths_linux_json = excluded.save_paths_linux_json, updated_at = excluded.updated_at`
+			save_paths_linux_json = excluded.save_paths_linux_json,
+			normalized_name = excluded.normalized_name, header_url = excluded.header_url,
+			popularity_score = excluded.popularity_score, updated_at = excluded.updated_at`
 
 func catalogArgs(g *CatalogGame) []any {
 	if g.UpdatedAt == "" {
@@ -104,7 +105,7 @@ func catalogArgs(g *CatalogGame) []any {
 	}
 	return []any{g.SteamAppID, g.Title, g.Slug, g.CoverURL, g.BannerURL, g.ScreenshotsJSON,
 		g.Description, g.Developer, nullInt64(g.ReleaseYear), g.GenresJSON,
-		g.SavePathsWinJSON, g.SavePathsLinuxJSON, g.UpdatedAt}
+		g.SavePathsWinJSON, g.SavePathsLinuxJSON, g.NormalizedName, g.HeaderURL, g.PopularityScore, g.UpdatedAt}
 }
 
 // UpsertBatch grava vários jogos em uma única transação (resolução em lote).
@@ -166,7 +167,7 @@ func (r *CatalogRepository) GetByNormalizedTitle(ctx context.Context, normalized
 // sincronizador o usa para resolver pendentes em O(1) por título, em vez de
 // varrer a tabela inteira para cada título pendente (O(pendentes × cache)).
 func (r *CatalogRepository) NormalizedTitleIndex(ctx context.Context) (map[string]int64, error) {
-	rows, err := r.db.QueryContext(ctx, "SELECT steam_app_id, title, slug FROM catalog_cache")
+	rows, err := r.db.QueryContext(ctx, "SELECT steam_app_id, title, slug, normalized_name FROM catalog_cache")
 	if err != nil {
 		return nil, err
 	}
@@ -174,9 +175,14 @@ func (r *CatalogRepository) NormalizedTitleIndex(ctx context.Context) (map[strin
 	out := map[string]int64{}
 	for rows.Next() {
 		var appID int64
-		var title, slug string
-		if err := rows.Scan(&appID, &title, &slug); err != nil {
+		var title, slug, normalizedName string
+		if err := rows.Scan(&appID, &title, &slug, &normalizedName); err != nil {
 			return nil, err
+		}
+		if normalizedName != "" {
+			if _, exists := out[normalizedName]; !exists {
+				out[normalizedName] = appID
+			}
 		}
 		if key := normalizeKey(title); key != "" {
 			if _, exists := out[key]; !exists {
@@ -256,4 +262,152 @@ func (r *CatalogRepository) Delete(ctx context.Context, steamAppID int64) error 
 		return err
 	}
 	return requireAffected(res)
+}
+
+// GetCatalogMeta lê um valor da tabela catalog_meta (watermarks do sync).
+func (r *CatalogRepository) GetCatalogMeta(ctx context.Context, key string) (string, bool, error) {
+	var value string
+	err := r.db.QueryRowContext(ctx, "SELECT value FROM catalog_meta WHERE key = ?", key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return value, true, nil
+}
+
+// SetCatalogMeta grava (upsert) um valor em catalog_meta.
+func (r *CatalogRepository) SetCatalogMeta(ctx context.Context, key, value string) error {
+	_, err := r.db.ExecContext(ctx, `
+		INSERT INTO catalog_meta(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}
+
+// ListCatalogTitleRows devolve as linhas mínimas do catálogo para o
+// matching local em memória do sincronizador de fontes.
+func (r *CatalogRepository) ListCatalogTitleRows(ctx context.Context) ([]CatalogTitleRow, error) {
+	rows, err := r.db.QueryContext(ctx,
+		"SELECT steam_app_id, title, slug, normalized_name FROM catalog_cache ORDER BY steam_app_id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CatalogTitleRow{}
+	for rows.Next() {
+		var row CatalogTitleRow
+		if err := rows.Scan(&row.SteamAppID, &row.Title, &row.Slug, &row.NormalizedName); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// UpdateCatalogDetails salva descrição/screenshots carregados sob demanda
+// (GET /catalog/{appId}) no cache local.
+func (r *CatalogRepository) UpdateCatalogDetails(ctx context.Context, steamAppID int64, description, screenshotsJSON string) error {
+	res, err := r.db.ExecContext(ctx,
+		"UPDATE catalog_cache SET description = ?, screenshots_json = ? WHERE steam_app_id = ?",
+		description, screenshotsJSON, steamAppID)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res)
+}
+
+// ListExplore consulta o Explorar unificado: 100% catalog_cache, ordenado
+// por popularidade, com busca FTS5, filtro de gênero, filtro "somente com
+// fontes ativas" e contagem de fontes ATIVAS por jogo.
+func (r *CatalogRepository) ListExplore(ctx context.Context, q ExploreQuery) (ExplorePage, error) {
+	if q.Limit <= 0 {
+		q.Limit = 24
+	}
+	if q.Limit > 100 {
+		q.Limit = 100
+	}
+	if q.Offset < 0 {
+		q.Offset = 0
+	}
+
+	where := []string{"1 = 1"}
+	args := []any{}
+	joinFTS := ""
+	if strings.TrimSpace(q.Query) != "" {
+		match := ftsMatchExpression(q.Query)
+		if match == "" {
+			where = append(where, "1 = 0")
+		} else {
+			joinFTS = "JOIN catalog_cache_fts f ON f.rowid = g.steam_app_id"
+			where = append(where, "f.catalog_cache_fts MATCH ?")
+			args = append(args, match)
+		}
+	}
+	if strings.TrimSpace(q.Genre) != "" {
+		where = append(where, "g.genres_json LIKE ?")
+		args = append(args, `%"`+strings.ReplaceAll(q.Genre, `"`, "")+`"%`)
+	}
+	if q.OnlyWithSources {
+		where = append(where, `EXISTS (
+			SELECT 1 FROM source_items si
+			JOIN sources s ON s.id = si.source_id
+			WHERE si.steam_app_id = g.steam_app_id AND s.enabled = 1)`)
+	}
+	whereSQL := strings.Join(where, " AND ")
+
+	var total int
+	countSQL := "SELECT COUNT(*) FROM catalog_cache g " + joinFTS + " WHERE " + whereSQL
+	if err := r.db.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
+		return ExplorePage{}, fmt.Errorf("repository: contar explorar: %w", err)
+	}
+
+	listSQL := `
+		SELECT g.steam_app_id, g.title, g.normalized_name, g.cover_url, g.header_url, g.banner_url,
+			g.genres_json, g.popularity_score, g.release_year, g.save_paths_win_json, g.save_paths_linux_json, g.updated_at,
+			(SELECT COUNT(DISTINCT si.source_id) FROM source_items si JOIN sources s ON s.id = si.source_id
+				WHERE si.steam_app_id = g.steam_app_id AND s.enabled = 1),
+			(SELECT COUNT(*) FROM source_items si JOIN sources s ON s.id = si.source_id
+				WHERE si.steam_app_id = g.steam_app_id AND s.enabled = 1)
+		FROM catalog_cache g ` + joinFTS + ` WHERE ` + whereSQL + `
+		ORDER BY g.popularity_score DESC, g.title COLLATE NOCASE ASC
+		LIMIT ? OFFSET ?`
+	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
+	rows, err := r.db.QueryContext(ctx, listSQL, listArgs...)
+	if err != nil {
+		return ExplorePage{}, fmt.Errorf("repository: listar explorar: %w", err)
+	}
+	defer rows.Close()
+
+	items := []ExploreGame{}
+	for rows.Next() {
+		var g ExploreGame
+		var year sql.NullInt64
+		var genresJSON, winJSON, linuxJSON string
+		if err := rows.Scan(&g.SteamAppID, &g.Name, &g.NormalizedName, &g.CoverURL, &g.HeaderURL, &g.BannerURL,
+			&genresJSON, &g.PopularityScore, &year, &winJSON, &linuxJSON, &g.UpdatedAt,
+			&g.ActiveSources, &g.ActiveOptions); err != nil {
+			return ExplorePage{}, err
+		}
+		if year.Valid {
+			v := year.Int64
+			g.ReleaseYear = &v
+		}
+		g.Genres = decodeStringArray(genresJSON)
+		g.SavePathsWin = decodeStringArray(winJSON)
+		g.SavePathsLinux = decodeStringArray(linuxJSON)
+		items = append(items, g)
+	}
+	if err := rows.Err(); err != nil {
+		return ExplorePage{}, err
+	}
+	return ExplorePage{Items: items, Total: total, Limit: q.Limit, Offset: q.Offset}, nil
+}
+
+func decodeStringArray(jsonText string) []string {
+	var out []string
+	if err := json.Unmarshal([]byte(jsonText), &out); err != nil || out == nil {
+		return []string{}
+	}
+	return out
 }

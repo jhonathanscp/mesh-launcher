@@ -16,7 +16,6 @@ import (
 
 	"github.com/jhonathanscp/mesh-launcher/internal/database"
 	"github.com/jhonathanscp/mesh-launcher/internal/database/repository"
-	"github.com/jhonathanscp/mesh-launcher/internal/serverclient"
 )
 
 // O wrapper precisa satisfazer a interface que net/http e x/net/http2 usam
@@ -33,15 +32,6 @@ func TestChromeConnExposesStdlibConnectionState(t *testing.T) {
 	if state.HandshakeComplete {
 		t.Error("sem handshake o estado não deveria estar completo")
 	}
-}
-
-type stubResolver struct{}
-
-func (stubResolver) ResolveTitles(ctx context.Context, titles []string) (*serverclient.ResolveResponse, error) {
-	return &serverclient.ResolveResponse{
-		Resolved:   map[string]serverclient.ResolvedGame{},
-		Unresolved: titles,
-	}, nil
 }
 
 func openFallbackDB(t *testing.T) (*repository.SourcesRepository, *repository.CatalogRepository) {
@@ -79,7 +69,7 @@ func TestFetchSourceBytesFallbackOn403(t *testing.T) {
 	defer srv.Close()
 
 	sourcesRepo, catalogRepo := openFallbackDB(t)
-	syncer := NewSyncer(sourcesRepo, catalogRepo, stubResolver{})
+	syncer := NewSyncer(sourcesRepo, catalogRepo)
 	// Clientes injetados confiam no certificado de teste; em produção o
 	// fallback é o cliente utls real (HelloChrome_Auto).
 	syncer.httpClient = srv.Client()
@@ -117,11 +107,11 @@ func TestFetchSourceBytesNoFallbackOnPlainHTTP403(t *testing.T) {
 	defer srv.Close()
 
 	sourcesRepo, catalogRepo := openFallbackDB(t)
-	syncer := NewSyncer(sourcesRepo, catalogRepo, stubResolver{})
+	syncer := NewSyncer(sourcesRepo, catalogRepo)
 	syncer.httpClient = srv.Client()
 	syncer.utlsClient = srv.Client()
 
-	_, err := syncer.fetchSourceBytes(context.Background(), srv.URL)
+	_, _, _, err := syncer.fetchSourceBytes(context.Background(), srv.URL, "")
 	if err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("err = %v, want HTTP 403", err)
 	}

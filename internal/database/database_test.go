@@ -62,8 +62,8 @@ func TestMigrateCreatesSchemaIdempotently(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 2 {
-		t.Errorf("schema_migrations com %d registros, want 2 (000001 + 000002)", count)
+	if count != 4 {
+		t.Errorf("schema_migrations com %d registros, want 4 (000001..000004)", count)
 	}
 
 	// WAL deve estar ativo no arquivo.

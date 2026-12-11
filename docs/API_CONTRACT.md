@@ -466,6 +466,15 @@ Catálogo de fontes espelhadas disponíveis no servidor para usuários autentica
 ```
 `last_status` ∈ `pending`/`queued`/`syncing`/`ok`/`error`; `last_synced_at` é `null` antes da primeira sync no servidor. O launcher usa este endpoint na abertura (após login validado) e na tela de Fontes, onde cada item pode ser ativado/desativado localmente (cria/reativa a fonte local apontando para `{server}/mirrors/{slug}.json` e sincroniza em background; desativar apenas marca `enabled=false` no SQLite local).
 
+### `GET /api/v1/catalog/sync`
+Sincronização incremental do catálogo oficial para o SQLite local (Catalog-First — o launcher **não** usa mais `POST /catalog/resolve` ao sincronizar fontes; o matching título→jogo é 100% local contra este catálogo).
+* **Auth:** Sim (`Bearer` obrigatório — `401 UNAUTHORIZED` sem token válido)
+* **Query params:** `since` (RFC3339 opcional, `updated_at > since`), `after_id` (cursor int64, padrão `0`), `limit` (padrão `2000`, máx `5000`), ordenado por `app_id ASC`.
+* **Response `200 OK`:** `{ "items": [...], "has_more": bool, "next_after_id": int64, "server_time": RFC3339 }` com itens leves: `app_id`, `name`, `normalized_name`, `cover_url`, `header_url`, `genres`, `popularity_score`, `release_year`, `save_paths_win`, `save_paths_linux`, `updated_at` (sem descrição/screenshots).
+* **ETag/304:** `ETag` derivado de contagem total + maior `updated_at` + parâmetros da página; `If-None-Match` coincidente → `304 Not Modified`. O launcher guarda `catalog_last_synced_at`/`catalog_etag` em `catalog_meta` e só avança o watermark para o maior `updated_at` recebido (reutilizando o par no próximo 304).
+* **gzip:** suportado via `Accept-Encoding: gzip`.
+* **Detalhes sob demanda:** `GET /api/v1/catalog/{appId}` (alias de `GET /api/v1/games/{appId}`) traz descrição/screenshots na abertura da página do jogo; o launcher persiste no SQLite após o primeiro acesso.
+
 ### `GET /mirrors/{slug}.json`
 Arquivo espelhado (JSON Hydra) consumido pelo launcher, fora do prefixo `/api/v1`.
 * **Auth:** `Authorization: Bearer <access_token>` válido por padrão (`source_mirrors.public_access = false` no servidor); nenhuma apenas quando um admin ativa o acesso público no painel. Token ausente/inválido/expirado → `401 UNAUTHORIZED`.

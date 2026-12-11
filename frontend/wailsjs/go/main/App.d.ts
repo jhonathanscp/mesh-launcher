@@ -21,6 +21,8 @@ export function GetConfig():Promise<config.Config>;
 
 export function GetCurrentUser():Promise<serverclient.User>;
 
+export function GetExploreGames(arg1:string,arg2:string,arg3:boolean,arg4:number,arg5:number):Promise<repository.ExplorePage>;
+
 export function GetSessionStatus():Promise<main.SessionStatus>;
 
 export function GetSyncStatus():Promise<sources.SyncStatus>;
@@ -86,6 +88,8 @@ export function SetServerMirrorEnabled(arg1:string,arg2:string,arg3:string,arg4:
 export function StartMagnetDownload(arg1:string,arg2:string,arg3:any,arg4:string):Promise<string>;
 
 export function SyncAllSources():Promise<Array<sources.SyncResult>>;
+
+export function SyncCatalog():Promise<number>;
 
 export function SyncSource(arg1:string):Promise<sources.SyncResult>;
 

@@ -14,6 +14,8 @@ import {
   hasWailsBindings,
   listDownloads,
   onAuthSessionExpired,
+  onCatalogSyncFinished,
+  onCatalogSyncStarted,
   onDownloadsCompleted,
   onDownloadsProgress,
   onSourcesSyncFinished,
@@ -60,6 +62,8 @@ export default function App() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [sourcesRefreshTick, setSourcesRefreshTick] = useState(0);
+  const [catalogSyncing, setCatalogSyncing] = useState(false);
+  const [exploreRefreshTick, setExploreRefreshTick] = useState(0);
 
   const refreshSyncStatus = useCallback(() => {
     if (!hasWailsBindings()) return;
@@ -116,6 +120,12 @@ export default function App() {
     const offSyncFinished = onSourcesSyncFinished(() => {
       refreshSyncStatus();
       setSourcesRefreshTick((tick) => tick + 1);
+      setExploreRefreshTick((tick) => tick + 1);
+    });
+    const offCatalogStarted = onCatalogSyncStarted(() => setCatalogSyncing(true));
+    const offCatalogFinished = onCatalogSyncFinished(() => {
+      setCatalogSyncing(false);
+      setExploreRefreshTick((tick) => tick + 1);
     });
     const offSessionExpired = onAuthSessionExpired((message) => {
       setUser(null);
@@ -129,6 +139,8 @@ export default function App() {
       offSyncStarted();
       offSyncProgress();
       offSyncFinished();
+      offCatalogStarted();
+      offCatalogFinished();
       offSessionExpired();
     };
   }, [refreshSyncStatus]);
@@ -217,9 +229,12 @@ export default function App() {
             user={user}
             serverOnline={health ? health.status === "ok" : null}
             syncStatus={syncStatus}
+            catalogSyncing={catalogSyncing}
           />
           <main className="min-w-0 flex-1 overflow-y-auto bg-canvas p-gutter-2xl">
-            {view === "explore" && <Explore />}
+            {view === "explore" && (
+              <Explore refreshTick={exploreRefreshTick} onGoToSources={() => setView("sources")} />
+            )}
             {view === "library" && <Library />}
             {view === "downloads" && <Downloads />}
             {view === "sources" && <Sources syncStatus={syncStatus} refreshTick={sourcesRefreshTick} />}

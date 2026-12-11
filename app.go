@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +42,10 @@ type App struct {
 
 	syncer          *sources.Syncer
 	torrentProvider downloader.DownloadProvider
+
+	// catalogMu serializa as sincronizações incrementais do catálogo
+	// (startup/login/SyncAllSources compartilham a mesma execução).
+	catalogMu sync.Mutex
 
 	// Rota corrente reportada pelo frontend (para descarregar/restaurar a UI).
 	routeMu     sync.Mutex
@@ -119,7 +124,7 @@ func (a *App) startup(ctx context.Context) {
 	a.downloads = repository.NewDownloads(db)
 	a.library = repository.NewLibrary(db)
 
-	a.syncer = sources.NewSyncer(a.sources, a.catalog, a.client).
+	a.syncer = sources.NewSyncer(a.sources, a.catalog).
 		WithEventEmitter(eventEmitter{ctx: ctx}).
 		WithTokenProvider(a.client)
 	a.syncer.SetServerBaseURL(cfgMgr.Config().ServerURL)
@@ -371,8 +376,186 @@ func (a *App) ImportLocalSource(name, filePath string) (repository.Source, error
 	return *saved, nil
 }
 
-// SyncAllSources sincroniza todas as fontes habilitadas (single-flight:
-// clique durante uma execução em andamento apenas acompanha o progresso).
+// --- Catálogo oficial sincronizado (Catalog-First) ---
+
+const (
+	eventCatalogSyncStarted  = "catalog:sync-started"
+	eventCatalogSyncFinished = "catalog:sync-finished"
+
+	catalogMetaSinceKey = "catalog_last_synced_at"
+	catalogMetaETagKey  = "catalog_etag"
+)
+
+// CatalogSyncEvent é o payload de catalog:sync-started/finished.
+type CatalogSyncEvent struct {
+	Phase string `json:"phase"` // started|finished
+	Items int    `json:"items"`
+	Error string `json:"error,omitempty"`
+}
+
+func (a *App) emitCatalogEvent(phase string, items int, err error) {
+	if a.ctx == nil {
+		return
+	}
+	ev := CatalogSyncEvent{Phase: phase, Items: items}
+	name := eventCatalogSyncStarted
+	if phase == "finished" {
+		name = eventCatalogSyncFinished
+		if err != nil {
+			ev.Error = err.Error()
+		}
+	}
+	eventEmitter{ctx: a.ctx}.Emit(name, ev)
+}
+
+// doSyncCatalog executa a sincronização incremental do catálogo (serializada
+// por catalogMu), emitindo catalog:sync-started/finished. Retorna quantos
+// jogos foram gravados/atualizados nesta execução.
+func (a *App) doSyncCatalog(ctx context.Context) (int, error) {
+	a.catalogMu.Lock()
+	defer a.catalogMu.Unlock()
+	a.emitCatalogEvent("started", 0, nil)
+	processed := 0
+	err := a.syncCatalogLocked(ctx, &processed)
+	a.emitCatalogEvent("finished", processed, err)
+	return processed, err
+}
+
+func (a *App) syncCatalogLocked(ctx context.Context, processed *int) error {
+	since, _, err := a.catalog.GetCatalogMeta(ctx, catalogMetaSinceKey)
+	if err != nil {
+		return err
+	}
+	storedETag, _, err := a.catalog.GetCatalogMeta(ctx, catalogMetaETagKey)
+	if err != nil {
+		return err
+	}
+
+	var afterID int64
+	var firstETag, maxUpdated string
+	for page := 0; page < 10000; page++ {
+		etagToSend := ""
+		if page == 0 {
+			etagToSend = storedETag
+		}
+		result, err := a.client.SyncCatalog(ctx, since, afterID, etagToSend)
+		if err != nil {
+			return err
+		}
+		if page == 0 {
+			firstETag = result.ETag
+		}
+		if result.NotModified {
+			break
+		}
+		if len(result.Items) > 0 {
+			games := make([]repository.CatalogGame, 0, len(result.Items))
+			for _, item := range result.Items {
+				games = append(games, catalogGameFromSyncItem(item))
+				if item.UpdatedAt > maxUpdated {
+					maxUpdated = item.UpdatedAt
+				}
+			}
+			if err := a.catalog.UpsertBatch(ctx, games); err != nil {
+				return err
+			}
+			*processed += len(games)
+		}
+		if !result.HasMore || result.NextAfterID == afterID {
+			break
+		}
+		afterID = result.NextAfterID
+	}
+
+	newSince, newETag := since, ""
+	if *processed > 0 {
+		newSince = maxUpdated
+	} else {
+		// Nada mudou: reutiliza o par since+ETag para o próximo 304.
+		newETag = firstETag
+	}
+	if err := a.catalog.SetCatalogMeta(ctx, catalogMetaSinceKey, newSince); err != nil {
+		return err
+	}
+	return a.catalog.SetCatalogMeta(ctx, catalogMetaETagKey, newETag)
+}
+
+func catalogGameFromSyncItem(item serverclient.CatalogSyncItem) repository.CatalogGame {
+	genres, _ := json.Marshal(nonNilStrings(item.Genres))
+	winPaths, _ := json.Marshal(nonNilStrings(item.SavePathsWin))
+	linuxPaths, _ := json.Marshal(nonNilStrings(item.SavePathsLinux))
+	return repository.CatalogGame{
+		SteamAppID:         item.AppID,
+		Title:              item.Name,
+		Slug:               slugFromNormalized(item.NormalizedName),
+		CoverURL:           item.CoverURL,
+		BannerURL:          item.HeaderURL,
+		GenresJSON:         string(genres),
+		ReleaseYear:        item.ReleaseYear,
+		SavePathsWinJSON:   string(winPaths),
+		SavePathsLinuxJSON: string(linuxPaths),
+		NormalizedName:     item.NormalizedName,
+		HeaderURL:          item.HeaderURL,
+		PopularityScore:    item.PopularityScore,
+		UpdatedAt:          item.UpdatedAt,
+	}
+}
+
+func nonNilStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
+}
+
+func slugFromNormalized(normalized string) string {
+	return strings.Join(strings.Fields(normalized), "-")
+}
+
+// SyncCatalog sincroniza o catálogo oficial do servidor para o SQLite local
+// (incremental: since + ETag) e religa itens pendentes aos jogos novos.
+func (a *App) SyncCatalog() (int, error) {
+	if a.client == nil || a.catalog == nil || a.syncer == nil {
+		return 0, fmt.Errorf("mesh-launcher: catálogo não inicializado")
+	}
+	if err := a.requireAuth(); err != nil {
+		return 0, err
+	}
+	ctx := a.appCtx()
+	n, err := a.doSyncCatalog(ctx)
+	if err != nil {
+		_ = a.handleAuthError(err)
+		return n, err
+	}
+	if n > 0 {
+		_, _ = a.syncer.RematchUnlinked(ctx)
+	}
+	return n, nil
+}
+
+// GetExploreGames lista a página do Explorar unificado a partir do
+// catalog_cache local (popularidade DESC), com busca FTS5, gênero e
+// filtro "somente com fontes ativas".
+func (a *App) GetExploreGames(query, genre string, onlyWithSources bool, limit, offset int) (repository.ExplorePage, error) {
+	if a.catalog == nil {
+		return repository.ExplorePage{}, fmt.Errorf("mesh-launcher: catálogo não inicializado")
+	}
+	if strings.EqualFold(strings.TrimSpace(genre), "Todos") {
+		genre = ""
+	}
+	return a.catalog.ListExplore(a.appCtx(), repository.ExploreQuery{
+		Query:           query,
+		Genre:           genre,
+		OnlyWithSources: onlyWithSources,
+		Limit:           limit,
+		Offset:          offset,
+	})
+}
+
+// SyncAllSources executa o fluxo Catalog-First completo (single-flight):
+// 1) sync incremental do catálogo, 2) rematch local dos itens pendentes,
+// 3) sincronização sequencial das fontes habilitadas (matching local).
+// Falha de rede no catálogo não impede o uso do cache local já populado.
 func (a *App) SyncAllSources() ([]sources.SyncResult, error) {
 	if a.syncer == nil {
 		return nil, fmt.Errorf("mesh-launcher: sincronizador não inicializado")
@@ -380,7 +563,15 @@ func (a *App) SyncAllSources() ([]sources.SyncResult, error) {
 	if err := a.requireAuth(); err != nil {
 		return nil, err
 	}
-	results, err := a.syncer.SyncAll(a.appCtx())
+	ctx := a.appCtx()
+	if _, err := a.doSyncCatalog(ctx); err != nil {
+		_ = a.handleAuthError(err)
+		if serverclient.IsAuthError(err) {
+			return nil, err
+		}
+	}
+	_, _ = a.syncer.RematchUnlinked(ctx)
+	results, err := a.syncer.SyncAll(ctx)
 	if err != nil {
 		_ = a.handleAuthError(err)
 	}
@@ -566,12 +757,58 @@ func (a *App) SearchCatalog(query string) ([]repository.CatalogSearchResult, err
 }
 
 // GetCatalogGameDetails retorna metadados do cache + opções de download
-// locais de um jogo resolvido.
+// (somente de fontes ATIVAS) de um jogo. Se a descrição ainda não está no
+// cache local, carrega o payload completo sob demanda do servidor
+// (GET /catalog/{appId}) e o persiste para as próximas aberturas.
 func (a *App) GetCatalogGameDetails(steamAppID int64) (repository.GameDetail, error) {
 	if err := a.requireSources(); err != nil {
 		return repository.GameDetail{}, err
 	}
-	detail, err := a.sources.GetGameDetail(a.appCtx(), steamAppID)
+	ctx := a.appCtx()
+	detail, err := a.sources.GetGameDetail(ctx, steamAppID)
+	if err == nil && detail.Catalog != nil && detail.Catalog.Description != "" {
+		return *detail, nil
+	}
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return repository.GameDetail{}, err
+	}
+
+	if a.client != nil && a.client.HasSession() {
+		full, ferr := a.client.GetCatalogGameDetails(ctx, steamAppID)
+		if ferr == nil && full != nil {
+			shots, _ := json.Marshal(nonNilStrings(full.Screenshots))
+			if detail != nil && detail.Catalog != nil {
+				_ = a.catalog.UpdateCatalogDetails(ctx, steamAppID, full.Description, string(shots))
+			} else {
+				genres, _ := json.Marshal(nonNilStrings(full.Genres))
+				winPaths, _ := json.Marshal(nonNilStrings(full.SavePathsWin))
+				linuxPaths, _ := json.Marshal(nonNilStrings(full.SavePathsLinux))
+				_ = a.catalog.Upsert(ctx, &repository.CatalogGame{
+					SteamAppID:         full.SteamAppID,
+					Title:              full.Title,
+					Slug:               full.Slug,
+					CoverURL:           full.CoverURL,
+					BannerURL:          full.BannerURL,
+					ScreenshotsJSON:    string(shots),
+					Description:        full.Description,
+					Developer:          full.Developer,
+					ReleaseYear:        full.ReleaseYear,
+					GenresJSON:         string(genres),
+					SavePathsWinJSON:   string(winPaths),
+					SavePathsLinuxJSON: string(linuxPaths),
+					NormalizedName:     strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(full.Title))), " "),
+					HeaderURL:          full.BannerURL,
+					UpdatedAt:          full.UpdatedAt.Format(time.RFC3339),
+				})
+			}
+			if refreshed, rerr := a.sources.GetGameDetail(ctx, steamAppID); rerr == nil {
+				return *refreshed, nil
+			}
+		} else if ferr != nil {
+			_ = a.handleAuthError(ferr)
+		}
+	}
+
 	if err != nil {
 		return repository.GameDetail{}, err
 	}
@@ -793,9 +1030,10 @@ func (a *App) probeSession(ctx context.Context) SessionStatus {
 	return SessionStatus{Authenticated: true, Validated: true, User: user}
 }
 
-// triggerAutoSync dispara, em background, a atualização da lista de
-// espelhos do servidor + SyncAll (single-flight no Syncer). Nunca bloqueia
-// o chamador (login/cadastro/startup abrem na hora).
+// triggerAutoSync dispara, em background, o fluxo Catalog-First:
+// 1) sync incremental do catálogo, 2) rematch local, 3) lista de espelhos,
+// 4) SyncAll das fontes habilitadas (matching local). Nunca bloqueia o
+// chamador (login/cadastro/startup abrem na hora).
 func (a *App) triggerAutoSync() {
 	if a.syncer == nil || a.client == nil || !a.client.HasSession() {
 		return
@@ -807,6 +1045,13 @@ func (a *App) triggerAutoSync() {
 			}
 		}()
 		ctx := a.appCtx()
+		if _, err := a.doSyncCatalog(ctx); err != nil {
+			_ = a.handleAuthError(err)
+			if serverclient.IsAuthError(err) {
+				return
+			}
+		}
+		_, _ = a.syncer.RematchUnlinked(ctx)
 		if _, err := a.client.ListAvailableMirrors(ctx); err != nil {
 			_ = a.handleAuthError(err)
 			if serverclient.IsAuthError(err) {

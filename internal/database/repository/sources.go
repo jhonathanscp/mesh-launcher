@@ -18,12 +18,12 @@ type SourcesRepository struct{ db *sql.DB }
 
 func NewSources(db *sql.DB) *SourcesRepository { return &SourcesRepository{db: db} }
 
-const sourceColumns = "id, name, url, enabled, items_count, last_synced_at, last_error, created_at"
+const sourceColumns = "id, name, url, enabled, items_count, last_synced_at, last_error, etag, last_modified, created_at"
 
 func scanSource(s *Source, scan func(...any) error) error {
 	var enabled int
 	var lastSynced, lastError sql.NullString
-	if err := scan(&s.ID, &s.Name, &s.URL, &enabled, &s.ItemsCount, &lastSynced, &lastError, &s.CreatedAt); err != nil {
+	if err := scan(&s.ID, &s.Name, &s.URL, &enabled, &s.ItemsCount, &lastSynced, &lastError, &s.ETag, &s.LastModified, &s.CreatedAt); err != nil {
 		return err
 	}
 	s.Enabled = enabled != 0
@@ -54,9 +54,9 @@ func (r *SourcesRepository) Create(ctx context.Context, s *Source) error {
 		s.CreatedAt = nowUTC()
 	}
 	_, err := r.db.ExecContext(ctx, `
-		INSERT INTO sources(id, name, url, enabled, items_count, last_synced_at, last_error, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.ID, s.Name, s.URL, boolToInt(s.Enabled), s.ItemsCount, nullString(s.LastSyncedAt), nullString(s.LastError), s.CreatedAt)
+		INSERT INTO sources(id, name, url, enabled, items_count, last_synced_at, last_error, etag, last_modified, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.ID, s.Name, s.URL, boolToInt(s.Enabled), s.ItemsCount, nullString(s.LastSyncedAt), nullString(s.LastError), s.ETag, s.LastModified, s.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("repository: criar source: %w", err)
 	}
@@ -111,9 +111,9 @@ func (r *SourcesRepository) List(ctx context.Context) ([]Source, error) {
 func (r *SourcesRepository) Update(ctx context.Context, s *Source) error {
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE sources SET name = ?, url = ?, enabled = ?, items_count = ?,
-			last_synced_at = ?, last_error = ?
+			last_synced_at = ?, last_error = ?, etag = ?, last_modified = ?
 		WHERE id = ?`,
-		s.Name, s.URL, boolToInt(s.Enabled), s.ItemsCount, nullString(s.LastSyncedAt), nullString(s.LastError), s.ID)
+		s.Name, s.URL, boolToInt(s.Enabled), s.ItemsCount, nullString(s.LastSyncedAt), nullString(s.LastError), s.ETag, s.LastModified, s.ID)
 	if err != nil {
 		return err
 	}
@@ -250,6 +250,27 @@ func (r *SourcesRepository) SyncItems(ctx context.Context, sourceID string, item
 func (r *SourcesRepository) MarkSyncError(ctx context.Context, sourceID, errorMessage string) error {
 	res, err := r.db.ExecContext(ctx,
 		"UPDATE sources SET last_error = ? WHERE id = ?", errorMessage, sourceID)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res)
+}
+
+// SetSourceETag persiste os validadores HTTP da última resposta 200.
+func (r *SourcesRepository) SetSourceETag(ctx context.Context, sourceID, etag, lastModified string) error {
+	res, err := r.db.ExecContext(ctx,
+		"UPDATE sources SET etag = ?, last_modified = ? WHERE id = ?", etag, lastModified, sourceID)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res)
+}
+
+// MarkSourceSynced marca a fonte como sincronizada agora (usado no 304:
+// nada foi baixado, mas a fonte foi verificada com sucesso).
+func (r *SourcesRepository) MarkSourceSynced(ctx context.Context, sourceID, syncedAt string) error {
+	res, err := r.db.ExecContext(ctx,
+		"UPDATE sources SET last_synced_at = ?, last_error = NULL WHERE id = ?", syncedAt, sourceID)
 	if err != nil {
 		return err
 	}
@@ -463,10 +484,16 @@ func containsAllTokens(haystack string, terms []string) bool {
 	return len(terms) > 0
 }
 
-// ItemsByAppID lista as opções de download locais de um jogo resolvido.
+// ItemsByAppID lista as opções de download de um jogo APENAS de fontes
+// ATIVAS: desativar uma fonte a remove imediatamente de todos os jogos
+// (os itens continuam salvos e voltam ao reativar).
 func (r *SourcesRepository) ItemsByAppID(ctx context.Context, steamAppID int64) ([]SourceItem, error) {
 	rows, err := r.db.QueryContext(ctx,
-		"SELECT "+itemColumns+" FROM source_items WHERE steam_app_id = ? ORDER BY normalized_title, raw_title", steamAppID)
+		`SELECT si.id, si.source_id, si.raw_title, si.normalized_title, si.steam_app_id, si.uris_json, si.file_size, si.upload_date
+		FROM source_items si
+		JOIN sources s ON s.id = si.source_id
+		WHERE si.steam_app_id = ? AND s.enabled = 1
+		ORDER BY si.normalized_title, si.raw_title`, steamAppID)
 	if err != nil {
 		return nil, err
 	}
@@ -533,8 +560,12 @@ func (r *SourcesRepository) SearchItems(ctx context.Context, query string, limit
 	}
 	match := ftsMatchExpression(query)
 	if match == "" {
-		rows, err := r.db.QueryContext(ctx,
-			"SELECT "+itemColumns+" FROM source_items ORDER BY normalized_title LIMIT ?", limit)
+		rows, err := r.db.QueryContext(ctx, `
+			SELECT si.id, si.source_id, si.raw_title, si.normalized_title, si.steam_app_id, si.uris_json, si.file_size, si.upload_date
+			FROM source_items si
+			JOIN sources s ON s.id = si.source_id
+			WHERE s.enabled = 1
+			ORDER BY si.normalized_title LIMIT ?`, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -544,7 +575,8 @@ func (r *SourcesRepository) SearchItems(ctx context.Context, query string, limit
 		SELECT si.id, si.source_id, si.raw_title, si.normalized_title, si.steam_app_id, si.uris_json, si.file_size, si.upload_date
 		FROM source_items_fts f
 		JOIN source_items si ON si.id = f.rowid
-		WHERE f.source_items_fts MATCH ?
+		JOIN sources s ON s.id = si.source_id
+		WHERE f.source_items_fts MATCH ? AND s.enabled = 1
 		ORDER BY f.rank
 		LIMIT ?`, match, limit)
 	if err != nil {

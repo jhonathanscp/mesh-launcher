@@ -149,6 +149,10 @@ func (c *Client) do(ctx context.Context, method, path string, auth bool, factory
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotModified {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return nil
+	}
 	if out == nil {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return nil
@@ -169,9 +173,14 @@ func (c *Client) do(ctx context.Context, method, path string, auth bool, factory
 	return nil
 }
 
-// doRaw executa a requisição e, em sucesso (2xx), devolve a resposta aberta
-// para o chamador ler/fechar. Erros viram *ApiError; transporte vira ErrOffline.
+// doRaw executa a requisição e, em sucesso (2xx ou 304), devolve a resposta
+// aberta para o chamador ler/fechar. Erros viram *ApiError; transporte vira
+// ErrOffline.
 func (c *Client) doRaw(ctx context.Context, method, path string, auth bool, factory bodyFactory) (*http.Response, error) {
+	return c.doRawWithHeaders(ctx, method, path, auth, factory, nil)
+}
+
+func (c *Client) doRawWithHeaders(ctx context.Context, method, path string, auth bool, factory bodyFactory, extraHeaders map[string]string) (*http.Response, error) {
 	// Timeout padrão: nenhuma chamada pode ficar pendente indefinidamente.
 	// Em sucesso, o cancelamento é transferido ao corpo da resposta
 	// (cancelBody dispara ao fechar); em erro, cancelamos aqui mesmo.
@@ -202,6 +211,9 @@ func (c *Client) doRaw(ctx context.Context, method, path string, auth bool, fact
 			req.Header.Set("Content-Type", contentType)
 		}
 		req.Header.Set("Accept", "application/json")
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
 		if auth && c.tokens != nil {
 			if tok := c.tokens.AccessToken(); tok != "" {
 				req.Header.Set("Authorization", "Bearer "+tok)
@@ -225,6 +237,11 @@ func (c *Client) doRaw(ctx context.Context, method, path string, auth bool, fact
 				return nil, rerr
 			}
 			continue
+		}
+
+		if resp.StatusCode == http.StatusNotModified {
+			resp.Body = &cancelBody{ReadCloser: resp.Body, cancel: cancel}
+			return resp, nil
 		}
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -592,6 +609,63 @@ func (c *Client) ListAvailableMirrors(ctx context.Context) ([]AvailableMirror, e
 		out.Mirrors = []AvailableMirror{}
 	}
 	return out.Mirrors, nil
+}
+
+// SyncCatalog chama GET /api/v1/catalog/sync (autenticado, com auto-refresh
+// em 401). since="" sincroniza tudo; etag!="" é enviado como If-None-Match
+// e um 304 volta como NotModified=true com Items vazio.
+func (c *Client) SyncCatalog(ctx context.Context, since string, afterID int64, etag string) (*CatalogSyncResult, error) {
+	q := url.Values{}
+	q.Set("limit", "2000")
+	if strings.TrimSpace(since) != "" {
+		q.Set("since", since)
+	}
+	if afterID > 0 {
+		q.Set("after_id", strconv.FormatInt(afterID, 10))
+	}
+	path := "/api/v1/catalog/sync?" + q.Encode()
+
+	var headers map[string]string
+	if strings.TrimSpace(etag) != "" {
+		headers = map[string]string{"If-None-Match": etag}
+	}
+	resp, err := c.doRawWithHeaders(ctx, http.MethodGet, path, true, nil, headers)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	result := &CatalogSyncResult{ETag: resp.Header.Get("ETag"), Items: []CatalogSyncItem{}}
+	if resp.StatusCode == http.StatusNotModified {
+		result.NotModified = true
+		return result, nil
+	}
+	var page CatalogSyncPage
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("serverclient: decodificar sync do catálogo: %w", err)
+	}
+	result.Items = page.Items
+	if result.Items == nil {
+		result.Items = []CatalogSyncItem{}
+	}
+	result.HasMore = page.HasMore
+	result.NextAfterID = page.NextAfterID
+	result.ServerTime = page.ServerTime
+	return result, nil
+}
+
+// GetCatalogGameDetails chama GET /api/v1/catalog/{appId} (autenticado):
+// payload completo (descrição/screenshots) para carregamento sob demanda.
+func (c *Client) GetCatalogGameDetails(ctx context.Context, appID int64) (*GameDetails, error) {
+	var out GameDetails
+	path := fmt.Sprintf("/api/v1/catalog/%d", appID)
+	if err := c.do(ctx, http.MethodGet, path, true, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // --- Biblioteca ---

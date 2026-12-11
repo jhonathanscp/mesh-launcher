@@ -24,11 +24,11 @@ func TestFetchSourceBytesCloudflareChallengeMessage(t *testing.T) {
 	defer srv.Close()
 
 	sourcesRepo, catalogRepo := openFallbackDB(t)
-	syncer := NewSyncer(sourcesRepo, catalogRepo, stubResolver{})
+	syncer := NewSyncer(sourcesRepo, catalogRepo)
 	syncer.httpClient = srv.Client()
 	syncer.utlsClient = srv.Client()
 
-	_, err := syncer.fetchSourceBytes(context.Background(), srv.URL)
+	_, _, _, err := syncer.fetchSourceBytes(context.Background(), srv.URL, "")
 	if err == nil {
 		t.Fatal("esperava erro de desafio Cloudflare")
 	}

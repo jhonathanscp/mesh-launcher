@@ -2,23 +2,24 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   BookmarkPlus,
+  ChevronLeft,
+  ChevronRight,
   Cloud,
   Download,
   HardDrive,
+  Network,
   Search,
 } from "lucide-react";
 import {
   getCatalogGameDetails,
+  getExploreGames,
   listSources,
-  searchCatalog,
-  searchServerCatalog,
   startMagnetDownload,
   type CatalogGame,
-  type CatalogSearchResult,
-  type GameSummary,
+  type ExploreGame,
   type SourceItem,
 } from "../../shared/wails";
-import { PrimaryButton, SecondaryButton } from "../../shared/components/controls";
+import { PrimaryButton, SecondaryButton, Switch } from "../../shared/components/controls";
 import {
   errorMessage,
   firstMagnet,
@@ -26,20 +27,9 @@ import {
   parseStringArray,
 } from "../../shared/utils/format";
 
-type Mode = "local" | "server";
-
-interface SelectedGame {
-  appID?: number;
-  title: string;
-  coverURL?: string;
-  bannerURL?: string;
-  genres: string[];
-  releaseYear?: number;
-  normalizedTitle: string;
-  localOptions: SourceItem[];
-}
-
 const GENRES = ["Todos", "RPG", "Ação", "Aventura", "Indie", "Estratégia", "Simulação", "Esportes"] as const;
+const PAGE_SIZE = 24;
+const numberPtBR = new Intl.NumberFormat("pt-BR");
 
 function CoverImage({ src, title }: { src?: string; title: string }) {
   if (src) {
@@ -54,18 +44,30 @@ function CoverImage({ src, title }: { src?: string; title: string }) {
   );
 }
 
-export function Explore() {
-  const [mode, setMode] = useState<Mode>("local");
+interface ExploreProps {
+  /** Incrementa a cada catalog/sources sync-finished: recarrega na hora. */
+  refreshTick?: number;
+  onGoToSources?: () => void;
+}
+
+/**
+ * Explorar unificado Catalog-First: 100% catalog_cache local (popularidade
+ * DESC, paginação real), com badge de fontes apenas quando há fonte ativa.
+ */
+export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [genre, setGenre] = useState<string>("Todos");
-  const [localResults, setLocalResults] = useState<CatalogSearchResult[]>([]);
-  const [serverResults, setServerResults] = useState<GameSummary[]>([]);
+  const [onlyWithSources, setOnlyWithSources] = useState(false);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [items, setItems] = useState<ExploreGame[]>([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [selected, setSelected] = useState<SelectedGame | null>(null);
+  const [selected, setSelected] = useState<ExploreGame | null>(null);
   const [detailCatalog, setDetailCatalog] = useState<CatalogGame | null>(null);
+  const [detailOptions, setDetailOptions] = useState<SourceItem[] | null>(null);
   const [sourceNames, setSourceNames] = useState<Map<string, string>>(new Map());
   const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
   const [downloadingRawTitle, setDownloadingRawTitle] = useState<string | null>(null);
@@ -99,28 +101,27 @@ export function Explore() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshTick]);
+
+  // Filtro novo volta para a primeira página.
+  useEffect(() => {
+    setPageIndex(0);
+  }, [debouncedQuery, genre, onlyWithSources]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    const request =
-      mode === "local"
-        ? searchCatalog(debouncedQuery).then((groups) =>
-            genre === "Todos"
-              ? groups
-              : groups.filter((g) =>
-                  (g.genres ?? []).some((item) => item.toLowerCase() === genre.toLowerCase()),
-                ),
-          )
-        : searchServerCatalog(debouncedQuery, genre === "Todos" ? "" : genre, 24, 0).then(
-            (response) => response.items,
-          );
-    request
-      .then((items) => {
+    getExploreGames(
+      debouncedQuery,
+      genre === "Todos" ? "" : genre,
+      onlyWithSources,
+      PAGE_SIZE,
+      pageIndex * PAGE_SIZE,
+    )
+      .then((page) => {
         if (cancelled) return;
-        if (mode === "local") setLocalResults(items as CatalogSearchResult[]);
-        else setServerResults(items as GameSummary[]);
+        setItems(page.items);
+        setTotal(page.total);
         setError(null);
       })
       .catch((err: unknown) => {
@@ -132,50 +133,21 @@ export function Explore() {
     return () => {
       cancelled = true;
     };
-  }, [debouncedQuery, genre, mode]);
+  }, [debouncedQuery, genre, onlyWithSources, pageIndex, refreshTick]);
 
-  const openLocal = (group: CatalogSearchResult) => {
-    setSelected({
-      appID: group.steam_app_id,
-      title: group.title,
-      coverURL: group.cover_url,
-      bannerURL: group.banner_url,
-      genres: group.genres ?? [],
-      releaseYear: group.release_year,
-      normalizedTitle: group.normalized_title,
-      localOptions: group.items,
-    });
+  const openGame = (game: ExploreGame) => {
+    setSelected(game);
     setDetailCatalog(null);
-    setDownloadFeedback(null);
-    if (group.steam_app_id) {
-      getCatalogGameDetails(group.steam_app_id)
-        .then((detail) => {
-          if (detail.catalog) setDetailCatalog(detail.catalog);
-        })
-        .catch(() => undefined);
-    }
-  };
-
-  const openServer = (game: GameSummary) => {
-    setSelected({
-      appID: game.steam_app_id,
-      title: game.title,
-      coverURL: game.cover_url,
-      genres: game.genres ?? [],
-      releaseYear: game.release_year,
-      normalizedTitle: game.title.toLowerCase(),
-      localOptions: [],
-    });
-    setDetailCatalog(null);
+    setDetailOptions(null);
     setDownloadFeedback(null);
     getCatalogGameDetails(game.steam_app_id)
       .then((detail) => {
-        if (detail.catalog) setDetailCatalog(detail.catalog);
-        setSelected((current) =>
-          current ? { ...current, localOptions: detail.options, bannerURL: detail.catalog?.banner_url } : current,
-        );
+        setDetailCatalog(detail.catalog ?? null);
+        setDetailOptions(detail.options);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        setDetailOptions([]);
+      });
   };
 
   const downloadOption = async (item: SourceItem) => {
@@ -187,7 +159,7 @@ export function Explore() {
     setDownloadingRawTitle(item.raw_title);
     setDownloadFeedback(null);
     try {
-      const hash = await startMagnetDownload(item.raw_title, magnet, item.steam_app_id ?? selected?.appID);
+      const hash = await startMagnetDownload(item.raw_title, magnet, item.steam_app_id ?? selected?.steam_app_id);
       setDownloadFeedback(`Download iniciado (${hash.slice(0, 8)}…). Acompanhe em Downloads.`);
     } catch (err) {
       setDownloadFeedback(errorMessage(err));
@@ -200,6 +172,9 @@ export function Explore() {
     const catalog = detailCatalog;
     const savePaths = parseStringArray(catalog?.save_paths_win_json);
     const screenshots = parseStringArray(catalog?.screenshots_json);
+    const banner = catalog?.banner_url || selected.header_url || selected.banner_url || selected.cover_url;
+    const genres = selected.genres.length > 0 ? selected.genres : parseStringArray(catalog?.genres_json);
+    const options = detailOptions ?? [];
     return (
       <div className="flex flex-col gap-gutter-2xl">
         <button
@@ -211,20 +186,16 @@ export function Explore() {
         </button>
 
         <section className="relative h-64 w-full overflow-hidden rounded-md border border-mesh-border bg-surface-variant">
-          {selected.bannerURL || selected.coverURL ? (
-            <img
-              src={selected.bannerURL ?? selected.coverURL}
-              alt={selected.title}
-              className="h-full w-full object-cover"
-            />
+          {banner ? (
+            <img src={banner} alt={selected.name} className="h-full w-full object-cover" />
           ) : (
-            <CoverImage title={selected.title} />
+            <CoverImage title={selected.name} />
           )}
           <div className="absolute inset-0 bg-gradient-to-r from-background via-background/80 to-transparent" />
           <div className="absolute inset-0 bg-gradient-to-t from-background/90 via-transparent to-transparent" />
           <div className="absolute inset-y-0 left-0 flex max-w-2xl flex-col justify-end p-section">
             <div className="mb-gutter-sm flex flex-wrap gap-gutter-sm">
-              {selected.genres.map((item) => (
+              {genres.map((item) => (
                 <span
                   key={item}
                   className="rounded-sm border border-mesh-border bg-surface-variant/80 px-2.5 py-0.5 text-label-sm text-on-surface-variant backdrop-blur-md"
@@ -232,12 +203,14 @@ export function Explore() {
                   {item}
                 </span>
               ))}
-              <span className="rounded-sm border border-primary-glow/50 bg-primary/30 px-2.5 py-0.5 font-mono text-mono-sm text-secondary-soft tabular-nums">
-                {selected.localOptions.length}{" "}
-                {selected.localOptions.length === 1 ? "opção local" : "opções locais"}
-              </span>
+              {selected.active_sources > 0 && (
+                <span className="rounded-sm border border-primary-glow/50 bg-primary/30 px-2.5 py-0.5 font-mono text-mono-sm text-secondary-soft tabular-nums">
+                  {options.length} {options.length === 1 ? "opção" : "opções"} em {selected.active_sources}{" "}
+                  {selected.active_sources === 1 ? "fonte ativa" : "fontes ativas"}
+                </span>
+              )}
             </div>
-            <h1 className="text-display-lg font-bold text-on-background">{selected.title}</h1>
+            <h1 className="text-display-lg font-bold text-on-background">{selected.name}</h1>
             {catalog?.description && (
               <p className="mt-gutter-sm line-clamp-3 max-w-prose text-body-md text-on-surface-variant">
                 {catalog.description}
@@ -275,13 +248,13 @@ export function Explore() {
                 <div>
                   <dt className="text-on-surface-variant">Ano de lançamento</dt>
                   <dd className="font-semibold text-on-surface tabular-nums">
-                    {selected.releaseYear ?? catalog?.release_year ?? "—"}
+                    {selected.release_year ?? catalog?.release_year ?? "—"}
                   </dd>
                 </div>
                 <div>
                   <dt className="text-on-surface-variant">Gêneros</dt>
                   <dd className="font-semibold text-on-surface">
-                    {selected.genres.length > 0 ? selected.genres.join(" • ") : "—"}
+                    {genres.length > 0 ? genres.join(" • ") : "—"}
                   </dd>
                 </div>
               </dl>
@@ -321,18 +294,24 @@ export function Explore() {
           <section id="opcoes-download" className="flex flex-col gap-gutter-md">
             <h2 className="text-headline-md font-bold text-on-surface">
               Opções Disponíveis{" "}
-              <span className="text-body-md font-normal text-on-surface-variant">(Fontes Locais)</span>
+              <span className="text-body-md font-normal text-on-surface-variant">(Fontes Ativas)</span>
             </h2>
             <p className="-mt-gutter-sm font-mono text-mono-sm text-on-surface-variant tabular-nums">
-              {selected.localOptions.length} releases indexados
+              {detailOptions === null ? "Carregando opções…" : `${options.length} releases indexados`}
             </p>
-            {selected.localOptions.length === 0 ? (
-              <p className="rounded-md border border-mesh-border bg-surface p-gutter-lg text-body-md text-on-surface-variant">
-                Nenhum repack nas suas fontes para este jogo ainda. Sincronize uma fonte na aba
-                Fontes ou baixe manualmente.
-              </p>
+            {detailOptions !== null && options.length === 0 ? (
+              <div className="flex flex-col items-start gap-gutter-md rounded-md border border-mesh-border bg-surface p-gutter-lg">
+                <p className="text-body-md text-on-surface-variant">
+                  Nenhuma das suas fontes ativas possui este jogo — ative mais fontes na aba Fontes.
+                </p>
+                {onGoToSources && (
+                  <SecondaryButton onClick={onGoToSources}>
+                    <Network size={16} /> Ir para Fontes
+                  </SecondaryButton>
+                )}
+              </div>
             ) : (
-              selected.localOptions.map((item) => {
+              options.map((item) => {
                 const sourceName = sourceNames.get(item.source_id) ?? "Fonte local";
                 const busy = downloadingRawTitle === item.raw_title;
                 return (
@@ -366,78 +345,64 @@ export function Explore() {
     );
   }
 
-  const featured = mode === "local" ? localResults[0] : undefined;
+  const featured = items.find((item) => item.header_url || item.banner_url);
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
     <div className="flex flex-col gap-gutter-2xl">
-      <div className="flex flex-wrap items-end justify-between gap-gutter-lg">
-        <div>
-          <h1 className="text-headline-lg font-bold text-on-surface">Explorar</h1>
-          <p className="mt-1 text-body-md text-on-surface-variant">
-            {mode === "local"
-              ? "Catálogo unificado das suas fontes locais (busca instantânea FTS5)."
-              : "Catálogo público indexado no mesh-server."}
-          </p>
-        </div>
+      <div>
+        <h1 className="text-headline-lg font-bold text-on-surface">Explorar</h1>
+        <p className="mt-1 text-body-md text-on-surface-variant">
+          Catálogo oficial do Mesh sincronizado neste aparelho — busca instantânea, sem esperar rede.
+        </p>
+      </div>
 
+      <div className="flex flex-wrap items-end justify-between gap-gutter-lg">
+        <label className="relative block w-full max-w-xl">
+          <Search size={18} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-on-surface-variant" aria-hidden="true" />
+          <input
+            ref={searchRef}
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Buscar jogos no catálogo..."
+            className="w-full rounded-control border border-mesh-border bg-surface-variant py-2.5 pr-16 pl-10 text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-secondary focus:ring-1 focus:ring-secondary"
+          />
+          <kbd className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-sm border border-mesh-border bg-surface px-1.5 py-0.5 font-mono text-mono-sm text-on-surface-variant">
+            Ctrl + K
+          </kbd>
+        </label>
         <div className="flex items-center gap-gutter-md">
-          <div className="flex rounded-control border border-mesh-border bg-surface p-1" role="tablist" aria-label="Origem do catálogo">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "local"}
-              onClick={() => setMode("local")}
-              className={`rounded-sm px-gutter-md py-1.5 text-label-lg font-semibold transition-colors ${mode === "local" ? "bg-primary text-on-primary" : "text-on-surface-variant hover:text-on-surface"}`}
-            >
-              Disponíveis nas Minhas Fontes
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "server"}
-              onClick={() => setMode("server")}
-              className={`rounded-sm px-gutter-md py-1.5 text-label-lg font-semibold transition-colors ${mode === "server" ? "bg-primary text-on-primary" : "text-on-surface-variant hover:text-on-surface"}`}
-            >
-              Catálogo do Servidor
-            </button>
-          </div>
+          <span className="text-label-lg font-semibold text-on-surface-variant">Somente com fontes ativas</span>
+          <Switch
+            checked={onlyWithSources}
+            onChange={setOnlyWithSources}
+            label="Somente jogos com fontes ativas"
+          />
         </div>
       </div>
 
-      <label className="relative block max-w-xl">
-        <Search size={18} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-on-surface-variant" aria-hidden="true" />
-        <input
-          ref={searchRef}
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Buscar jogos, repacks ou fontes..."
-          className="w-full rounded-control border border-mesh-border bg-surface-variant py-2.5 pr-16 pl-10 text-body-md text-on-surface outline-none placeholder:text-on-surface-variant focus:border-secondary focus:ring-1 focus:ring-secondary"
-        />
-        <kbd className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-sm border border-mesh-border bg-surface px-1.5 py-0.5 font-mono text-mono-sm text-on-surface-variant">
-          Ctrl + K
-        </kbd>
-      </label>
-
-      {!debouncedQuery && featured?.banner_url && (
+      {!debouncedQuery && pageIndex === 0 && featured && (
         <section className="relative h-[300px] w-full overflow-hidden rounded-md border border-mesh-border bg-surface-variant">
-          <img src={featured.banner_url} alt={featured.title} className="h-full w-full object-cover" />
+          <img src={featured.header_url || featured.banner_url} alt={featured.name} className="h-full w-full object-cover" />
           <div className="absolute inset-0 bg-gradient-to-r from-background via-background/85 to-transparent" />
           <div className="absolute inset-0 bg-gradient-to-t from-background/90 via-transparent to-transparent" />
           <div className="absolute inset-y-0 left-0 flex max-w-xl flex-col justify-end gap-gutter-md p-section">
             <div className="flex flex-wrap gap-gutter-sm">
-              {(featured.genres ?? []).slice(0, 3).map((item) => (
+              {featured.genres.slice(0, 3).map((item) => (
                 <span key={item} className="rounded-sm border border-primary-glow/50 bg-primary/30 px-2.5 py-0.5 text-label-sm text-secondary-soft">
                   {item}
                 </span>
               ))}
-              <span className="rounded-sm border border-mesh-border bg-surface-variant/80 px-2.5 py-0.5 font-mono text-mono-sm text-on-surface tabular-nums">
-                {featured.repack_count} fontes locais
-              </span>
+              {featured.active_sources > 0 && (
+                <span className="rounded-sm border border-mesh-border bg-surface-variant/80 px-2.5 py-0.5 font-mono text-mono-sm text-on-surface tabular-nums">
+                  {featured.active_sources} {featured.active_sources === 1 ? "fonte ativa" : "fontes ativas"}
+                </span>
+              )}
             </div>
-            <h2 className="text-display-lg font-bold text-on-background">{featured.title}</h2>
+            <h2 className="text-display-lg font-bold text-on-background">{featured.name}</h2>
             <div>
-              <PrimaryButton onClick={() => openLocal(featured)}>
+              <PrimaryButton onClick={() => openGame(featured)}>
                 <Download size={17} /> Ver Opções de Download
               </PrimaryButton>
             </div>
@@ -472,65 +437,61 @@ export function Explore() {
 
       {loading ? (
         <p className="py-section text-center text-body-md text-on-surface-variant">Carregando catálogo…</p>
-      ) : mode === "local" && localResults.length === 0 ? (
+      ) : items.length === 0 ? (
         <p className="rounded-md border border-mesh-border bg-surface p-section text-center text-body-md text-on-surface-variant">
-          Nenhum jogo nas suas fontes para esta busca. Adicione e sincronize uma fonte na aba Fontes.
-        </p>
-      ) : mode === "server" && serverResults.length === 0 ? (
-        <p className="rounded-md border border-mesh-border bg-surface p-section text-center text-body-md text-on-surface-variant">
-          Nenhum jogo no catálogo do servidor para esta busca.
+          {onlyWithSources
+            ? "Nenhum jogo do catálogo está nas suas fontes ativas para esta busca. Ative mais fontes na aba Fontes."
+            : "Nenhum jogo no catálogo local para esta busca. Sincronize o catálogo na aba Fontes (Sincronizar Tudo)."}
         </p>
       ) : (
-        <section aria-label="Jogos" className="grid grid-cols-2 gap-gutter-xl md:grid-cols-3 lg:grid-cols-5">
-          {mode === "local"
-            ? localResults.map((group) => (
-                <button
-                  key={`${group.steam_app_id ?? group.normalized_title}`}
-                  type="button"
-                  onClick={() => openLocal(group)}
-                  className="group flex h-full flex-col overflow-hidden rounded-md border border-mesh-border bg-surface-variant text-left transition-all duration-150 hover:-translate-y-1 hover:border-primary-glow"
-                >
-                  <div className="relative aspect-[2/3] w-full bg-surface-elevated">
-                    <CoverImage src={group.cover_url} title={group.title} />
+        <>
+          <section aria-label="Jogos" className="grid grid-cols-2 gap-gutter-xl md:grid-cols-3 lg:grid-cols-5">
+            {items.map((game) => (
+              <button
+                key={game.steam_app_id}
+                type="button"
+                onClick={() => openGame(game)}
+                className="group flex h-full flex-col overflow-hidden rounded-md border border-mesh-border bg-surface-variant text-left transition-all duration-150 hover:-translate-y-1 hover:border-primary-glow"
+              >
+                <div className="relative aspect-[2/3] w-full bg-surface-elevated">
+                  <CoverImage src={game.cover_url} title={game.name} />
+                  {game.active_sources > 0 && (
                     <span className="absolute top-2.5 right-2.5 rounded-sm border border-mesh-border bg-background/85 px-2 py-0.5 font-mono text-mono-sm text-secondary-soft tabular-nums backdrop-blur-md">
-                      {group.repack_count} {group.repack_count === 1 ? "fonte" : "fontes"}
+                      {game.active_sources} {game.active_sources === 1 ? "fonte" : "fontes"}
                     </span>
-                  </div>
-                  <div className="flex flex-1 flex-col justify-between p-gutter-md">
-                    <h2 className="text-title-md font-semibold text-on-surface transition-colors group-hover:text-secondary-soft">
-                      {group.title}
-                    </h2>
-                    <p className="mt-1 truncate text-body-sm text-on-surface-variant">
-                      {[...(group.genres ?? []), group.release_year ? String(group.release_year) : null]
-                        .filter(Boolean)
-                        .join(" • ") || "—"}
-                    </p>
-                  </div>
-                </button>
-              ))
-            : serverResults.map((game) => (
-                <button
-                  key={game.steam_app_id}
-                  type="button"
-                  onClick={() => openServer(game)}
-                  className="group flex h-full flex-col overflow-hidden rounded-md border border-mesh-border bg-surface-variant text-left transition-all duration-150 hover:-translate-y-1 hover:border-primary-glow"
-                >
-                  <div className="relative aspect-[2/3] w-full bg-surface-elevated">
-                    <CoverImage src={game.cover_url} title={game.title} />
-                  </div>
-                  <div className="flex flex-1 flex-col justify-between p-gutter-md">
-                    <h2 className="text-title-md font-semibold text-on-surface transition-colors group-hover:text-secondary-soft">
-                      {game.title}
-                    </h2>
-                    <p className="mt-1 truncate text-body-sm text-on-surface-variant">
-                      {[...(game.genres ?? []), game.release_year ? String(game.release_year) : null]
-                        .filter(Boolean)
-                        .join(" • ") || "—"}
-                    </p>
-                  </div>
-                </button>
-              ))}
-        </section>
+                  )}
+                </div>
+                <div className="flex flex-1 flex-col justify-between p-gutter-md">
+                  <h2 className="text-title-md font-semibold text-on-surface transition-colors group-hover:text-secondary-soft">
+                    {game.name}
+                  </h2>
+                  <p className="mt-1 truncate text-body-sm text-on-surface-variant">
+                    {[...game.genres.slice(0, 2), game.release_year ? String(game.release_year) : null]
+                      .filter(Boolean)
+                      .join(" • ") || "—"}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </section>
+
+          <div className="flex flex-wrap items-center justify-between gap-gutter-md">
+            <p className="font-mono text-mono-md text-on-surface-variant tabular-nums">
+              Página {pageIndex + 1} de {totalPages} • {numberPtBR.format(total)} jogos
+            </p>
+            <div className="flex gap-gutter-sm">
+              <SecondaryButton disabled={pageIndex <= 0 || loading} onClick={() => setPageIndex((p) => Math.max(0, p - 1))}>
+                <ChevronLeft size={16} /> Anterior
+              </SecondaryButton>
+              <SecondaryButton
+                disabled={pageIndex + 1 >= totalPages || loading}
+                onClick={() => setPageIndex((p) => p + 1)}
+              >
+                Próxima <ChevronRight size={16} />
+              </SecondaryButton>
+            </div>
+          </div>
+        </>
       )}
     </div>
   );

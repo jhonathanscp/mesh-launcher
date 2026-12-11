@@ -30,6 +30,10 @@ export function GetCurrentUser() {
   return window['go']['main']['App']['GetCurrentUser']();
 }
 
+export function GetExploreGames(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['GetExploreGames'](arg1, arg2, arg3, arg4, arg5);
+}
+
 export function GetSessionStatus() {
   return window['go']['main']['App']['GetSessionStatus']();
 }
@@ -160,6 +164,10 @@ export function StartMagnetDownload(arg1, arg2, arg3, arg4) {
 
 export function SyncAllSources() {
   return window['go']['main']['App']['SyncAllSources']();
+}
+
+export function SyncCatalog() {
+  return window['go']['main']['App']['SyncCatalog']();
 }
 
 export function SyncSource(arg1) {

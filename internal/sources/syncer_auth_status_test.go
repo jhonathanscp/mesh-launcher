@@ -3,7 +3,6 @@ package sources_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jhonathanscp/mesh-launcher/internal/database/repository"
-	"github.com/jhonathanscp/mesh-launcher/internal/serverclient"
 	"github.com/jhonathanscp/mesh-launcher/internal/sources"
 )
 
@@ -86,7 +84,7 @@ func TestSyncerSendsJWTOnlyToServerHost(t *testing.T) {
 	serverHost := recordingHydraServer(t, &serverAuth)
 	thirdParty := recordingHydraServer(t, &thirdAuth)
 
-	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, &fakeResolver{}).
+	syncer := sources.NewSyncer(sourcesRepo, catalogRepo).
 		WithTokenProvider(&fakeTokens{access: "tok-1", refreshed: "tok-2"})
 	syncer.SetServerBaseURL(serverHost.URL)
 
@@ -139,7 +137,7 @@ func TestSyncerMirror401RetriesWithRefreshedToken(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	tokens := &fakeTokens{access: "old-token", refreshed: "new-token"}
-	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, &fakeResolver{}).WithTokenProvider(tokens)
+	syncer := sources.NewSyncer(sourcesRepo, catalogRepo).WithTokenProvider(tokens)
 	syncer.SetServerBaseURL(srv.URL)
 
 	src := &repository.Source{Name: "Espelho", URL: srv.URL + "/mirrors/x.json", Enabled: true}
@@ -163,39 +161,32 @@ func TestSyncerMirror401RetriesWithRefreshedToken(t *testing.T) {
 	}
 }
 
-type blockingResolver struct {
-	entered chan struct{}
-	release chan struct{}
-	once    sync.Once
-	calls   atomic.Int32
-}
-
-func (b *blockingResolver) ResolveTitles(ctx context.Context, titles []string) (*serverclient.ResolveResponse, error) {
-	b.calls.Add(1)
-	b.once.Do(func() { close(b.entered) })
-	select {
-	case <-b.release:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return &serverclient.ResolveResponse{Resolved: map[string]serverclient.ResolvedGame{}, Unresolved: titles}, nil
-}
-
 func TestSyncAllSingleFlightAndStatusLifecycle(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
 	sourcesRepo := repository.NewSources(db)
 	catalogRepo := repository.NewCatalog(db)
-	resolver := &blockingResolver{entered: make(chan struct{}), release: make(chan struct{})}
 	emitter := &fakeEmitter{}
 
-	srv := hydraServer(t, 2)
+	var hits atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		once.Do(func() { close(entered) })
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(hydraOneGame))
+	}))
+	t.Cleanup(srv.Close)
+
 	src := &repository.Source{Name: "Fonte Bloqueante", URL: srv.URL, Enabled: true}
 	if err := sourcesRepo.Create(ctx, src); err != nil {
 		t.Fatal(err)
 	}
 
-	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, resolver).WithEventEmitter(emitter)
+	syncer := sources.NewSyncer(sourcesRepo, catalogRepo).WithEventEmitter(emitter)
 
 	type outcome struct {
 		results []sources.SyncResult
@@ -208,17 +199,14 @@ func TestSyncAllSingleFlightAndStatusLifecycle(t *testing.T) {
 	}()
 
 	select {
-	case <-resolver.entered:
+	case <-entered:
 	case <-time.After(10 * time.Second):
-		t.Fatal("primeiro SyncAll não chegou ao resolve")
+		t.Fatal("primeiro SyncAll não chegou ao download")
 	}
 
 	st := syncer.Status()
 	if !st.Running || !st.SyncingAll || st.TotalSources != 1 {
 		t.Fatalf("status durante sync = %+v, want running syncing_all total=1", st)
-	}
-	if st.PendingTitles != 2 || st.ResolvedTitles != 0 {
-		t.Errorf("progresso por título durante o resolve = pending %d resolved %d, want 2/0", st.PendingTitles, st.ResolvedTitles)
 	}
 
 	// Sincronizar fonte avulsa durante o SyncAll: recusado na hora.
@@ -238,7 +226,7 @@ func TestSyncAllSingleFlightAndStatusLifecycle(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 
-	close(resolver.release)
+	close(release)
 	o1 := <-first
 	o2 := <-second
 	if o1.err != nil || o2.err != nil {
@@ -247,8 +235,8 @@ func TestSyncAllSingleFlightAndStatusLifecycle(t *testing.T) {
 	if len(o1.results) != 1 || len(o2.results) != 1 || o1.results[0].SourceID != o2.results[0].SourceID {
 		t.Errorf("resultados divergentes: %+v vs %+v", o1.results, o2.results)
 	}
-	if calls := resolver.calls.Load(); calls != 1 {
-		t.Errorf("resolver chamado %d vezes, want 1 (single-flight)", calls)
+	if got := hits.Load(); got != 1 {
+		t.Errorf("download executado %d vezes, want 1 (single-flight)", got)
 	}
 
 	st = syncer.Status()
@@ -282,7 +270,7 @@ func TestSyncSourceFailureAlwaysFinishesStatusAndEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, &fakeResolver{}).WithEventEmitter(emitter)
+	syncer := sources.NewSyncer(sourcesRepo, catalogRepo).WithEventEmitter(emitter)
 	if _, err := syncer.SyncSource(ctx, src); err == nil {
 		t.Fatal("SyncSource contra HTTP 500 deveria falhar")
 	}
@@ -303,130 +291,67 @@ func TestSyncSourceFailureAlwaysFinishesStatusAndEvent(t *testing.T) {
 	}
 }
 
-func TestResolvePendingAuthErrorAbortsImmediately(t *testing.T) {
+func TestSyncSourceETagNotModifiedSkipsDownload(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
 	sourcesRepo := repository.NewSources(db)
 	catalogRepo := repository.NewCatalog(db)
 
-	srv := hydraServer(t, 60) // 60 títulos → 2 lotes de resolve
-	src := &repository.Source{Name: "Fonte Teste", URL: srv.URL, Enabled: true}
+	var mu sync.Mutex
+	var seenIfNoneMatch []string
+	var okCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seenIfNoneMatch = append(seenIfNoneMatch, r.Header.Get("If-None-Match"))
+		mu.Unlock()
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		okCount.Add(1)
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(hydraOneGame))
+	}))
+	t.Cleanup(srv.Close)
+
+	src := &repository.Source{Name: "Espelho", URL: srv.URL + "/mirrors/x.json", Enabled: true}
 	if err := sourcesRepo.Create(ctx, src); err != nil {
 		t.Fatal(err)
 	}
 
-	resolver := &authFailResolver{}
-	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, resolver)
-	_, err := syncer.SyncSource(ctx, src)
-	if err == nil {
-		t.Fatal("sync deveria falhar por sessão inválida")
-	}
-	if !errors.Is(err, serverclient.ErrUnauthorized) {
-		t.Errorf("err=%v, want ErrUnauthorized na cadeia", err)
-	}
-	if calls := resolver.calls.Load(); calls != 1 {
-		t.Errorf("resolver chamado %d vezes, want 1 (aborta após 401, sem insistir nos lotes)", calls)
-	}
-	if st := syncer.Status(); st.Running {
-		t.Errorf("status após aborto por auth = %+v, want running=false", st)
-	}
-}
-
-func TestResolvePassBudgetStopsAndResumes(t *testing.T) {
-	db := openTestDB(t)
-	ctx := context.Background()
-	sourcesRepo := repository.NewSources(db)
-	catalogRepo := repository.NewCatalog(db)
-	resolver := &fakeResolver{}
-
-	srv := hydraServer(t, 60) // 2 lotes de 50
-	src := &repository.Source{Name: "Fonte Teste", URL: srv.URL, Enabled: true}
-	if err := sourcesRepo.Create(ctx, src); err != nil {
-		t.Fatal(err)
-	}
-
-	// Orçamento mínimo: só o primeiro lote roda nesta passada.
-	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, resolver).
-		WithResolvePassBudget(time.Nanosecond)
+	syncer := sources.NewSyncer(sourcesRepo, catalogRepo)
 	res, err := syncer.SyncSource(ctx, src)
 	if err != nil {
-		t.Fatalf("sync com orçamento esgotado deveria terminar como sucesso parcial retomável: %v", err)
-	}
-	if res.ItemsCount != 60 || res.ResolverCalls != 1 {
-		t.Fatalf("resultado = %+v, want 60 itens e 1 chamada de resolve", res)
-	}
-	if res.PendingTitles != 10 {
-		t.Errorf("pending_titles = %d, want 10 (segundo lote retomável)", res.PendingTitles)
-	}
-	if n := countRows(t, db, "SELECT COUNT(*) FROM source_items WHERE steam_app_id IS NOT NULL"); n != 50 {
-		t.Errorf("itens resolvidos após 1ª passada = %d, want 50", n)
-	}
-
-	// Próxima sincronização retoma os 10 restantes (sem refazer os 50).
-	syncer2 := sources.NewSyncer(sourcesRepo, catalogRepo, resolver)
-	res2, err := syncer2.SyncSource(ctx, src)
-	if err != nil {
-		t.Fatalf("sync retomada: %v", err)
-	}
-	if res2.PendingTitles != 0 {
-		t.Errorf("pending após retomada = %d, want 0", res2.PendingTitles)
-	}
-	if n := countRows(t, db, "SELECT COUNT(*) FROM source_items WHERE steam_app_id IS NOT NULL"); n != 60 {
-		t.Errorf("itens resolvidos após retomada = %d, want 60", n)
-	}
-}
-
-// unresolvedResolver responde 200 com tudo não-resolvido (cache negativo).
-type unresolvedResolver struct {
-	calls atomic.Int32
-}
-
-func (u *unresolvedResolver) ResolveTitles(_ context.Context, titles []string) (*serverclient.ResolveResponse, error) {
-	u.calls.Add(1)
-	return &serverclient.ResolveResponse{Resolved: map[string]serverclient.ResolvedGame{}, Unresolved: titles}, nil
-}
-
-func TestResolveNegativeCacheSkipsUnresolvedTitles(t *testing.T) {
-	db := openTestDB(t)
-	ctx := context.Background()
-	sourcesRepo := repository.NewSources(db)
-	catalogRepo := repository.NewCatalog(db)
-	resolver := &unresolvedResolver{}
-
-	srv := hydraServer(t, 3)
-	src := &repository.Source{Name: "Fonte Teste", URL: srv.URL, Enabled: true}
-	if err := sourcesRepo.Create(ctx, src); err != nil {
-		t.Fatal(err)
-	}
-
-	syncer := sources.NewSyncer(sourcesRepo, catalogRepo, resolver)
-	if _, err := syncer.SyncSource(ctx, src); err != nil {
 		t.Fatalf("primeiro sync: %v", err)
 	}
-	if calls := resolver.calls.Load(); calls != 1 {
-		t.Fatalf("resolver após 1º sync = %d chamadas, want 1", calls)
+	if res.ItemsCount != 1 {
+		t.Fatalf("itens = %d, want 1", res.ItemsCount)
 	}
+	saved, _ := sourcesRepo.GetByID(ctx, src.ID)
+	if saved.ETag != `"v1"` {
+		t.Fatalf("etag persistido = %q, want \"v1\"", saved.ETag)
+	}
+	firstSyncedAt := *saved.LastSyncedAt
 
-	// Segundo sync (outro processo abriria de novo): títulos sem match já
-	// tentados dentro do TTL não são reenviados ao servidor.
-	if _, err := syncer.SyncSource(ctx, src); err != nil {
-		t.Fatalf("segundo sync: %v", err)
+	time.Sleep(1100 * time.Millisecond) // garante timestamp distinto (segundos)
+	fresh, _ := sourcesRepo.GetByID(ctx, src.ID)
+	if _, err := syncer.SyncSource(ctx, fresh); err != nil {
+		t.Fatalf("sync 304 deveria ser sucesso: %v", err)
 	}
-	if calls := resolver.calls.Load(); calls != 1 {
-		t.Errorf("resolver após 2º sync = %d chamadas, want 1 (cache negativo local)", calls)
+	if got := okCount.Load(); got != 1 {
+		t.Errorf("corpo 200 servido %d vezes, want 1 (segunda sync via 304)", got)
 	}
-	if n := countRows(t, db, "SELECT COUNT(*) FROM resolve_attempts"); n != 3 {
-		t.Errorf("resolve_attempts = %d, want 3 títulos registrados", n)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenIfNoneMatch) != 2 || seenIfNoneMatch[0] != "" || seenIfNoneMatch[1] != `"v1"` {
+		t.Errorf("If-None-Match por tentativa = %v, want [\"\" \"v1\"]", seenIfNoneMatch)
 	}
-}
-
-type authFailResolver struct {
-	calls atomic.Int32
-}
-
-func (a *authFailResolver) ResolveTitles(context.Context, []string) (*serverclient.ResolveResponse, error) {
-	a.calls.Add(1)
-	// Espelha o client real: ApiError 401 embrulhado na sentinela de sessão.
-	return nil, fmt.Errorf("%w: %w", serverclient.ErrUnauthorized,
-		&serverclient.ApiError{StatusCode: 401, Code: "UNAUTHORIZED", Message: "sessão expirada"})
+	after, _ := sourcesRepo.GetByID(ctx, src.ID)
+	if after.LastSyncedAt == nil || *after.LastSyncedAt == firstSyncedAt {
+		t.Errorf("304 deveria atualizar last_synced_at (%v -> %v)", firstSyncedAt, after.LastSyncedAt)
+	}
+	if after.ItemsCount != 1 {
+		t.Errorf("itens após 304 = %d, want 1 preservado", after.ItemsCount)
+	}
 }

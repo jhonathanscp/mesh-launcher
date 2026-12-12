@@ -158,6 +158,10 @@ export function SetServerMirrorEnabled(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['SetServerMirrorEnabled'](arg1, arg2, arg3, arg4);
 }
 
+export function StartDownload(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['StartDownload'](arg1, arg2, arg3, arg4);
+}
+
 export function StartMagnetDownload(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['StartMagnetDownload'](arg1, arg2, arg3, arg4);
 }

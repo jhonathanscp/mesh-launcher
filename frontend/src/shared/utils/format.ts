@@ -69,6 +69,53 @@ export function parseStringArray(json: string | undefined): string[] {
   }
 }
 
+/** URI de fonte classificada por protocolo/host (espelha ClassifyURI do Go). */
+export interface ClassifiedURI {
+  uri: string;
+  protocol: "torrent" | "http";
+  label: string;
+}
+
+/** Rótulo amigável do hoster de uma URL HTTP(S). */
+export function hosterLabel(uri: string): string {
+  let host = "";
+  try {
+    host = new URL(uri).hostname.toLowerCase();
+  } catch {
+    return "HTTP Direto";
+  }
+  if (host === "gofile.io" || host.endsWith(".gofile.io")) return "Gofile";
+  if (
+    host === "buzzheavier.com" ||
+    host.endsWith(".buzzheavier.com") ||
+    host === "bzzhr.co" ||
+    host.endsWith(".bzzhr.co")
+  )
+    return "Buzzheavier";
+  if (host === "pixeldrain.com" || host.endsWith(".pixeldrain.com")) return "Pixeldrain";
+  if (host.includes("datanodes")) return "DataNodes";
+  if (host.includes("vikingfile")) return "VikingFile";
+  if (host === "mediafire.com" || host.endsWith(".mediafire.com")) return "MediaFire";
+  return "HTTP Direto";
+}
+
+/** Classifica uma URI de fonte: magnet/.torrent → torrent; http(s) → http + hoster. */
+export function classifyURI(uri: string): ClassifiedURI {
+  const trimmed = uri.trim();
+  if (trimmed.toLowerCase().startsWith("magnet:?")) {
+    return { uri: trimmed, protocol: "torrent", label: "Torrent" };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.pathname.toLowerCase().endsWith(".torrent")) {
+      return { uri: trimmed, protocol: "torrent", label: "Torrent" };
+    }
+  } catch {
+    // URL inválida: trata como HTTP direto para o backend validar.
+  }
+  return { uri: trimmed, protocol: "http", label: `HTTP • ${hosterLabel(trimmed)}` };
+}
+
 /** Primeiro magnet válido de um `uris_json`. */
 export function firstMagnet(urisJson: string): string | null {
   const found = parseStringArray(urisJson).find((uri) =>

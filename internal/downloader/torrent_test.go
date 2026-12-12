@@ -508,29 +508,5 @@ func TestStorageForDirSharesInstance(t *testing.T) {
 	}
 }
 
-func TestHTTPStubReturnsNotImplemented(t *testing.T) {
-	p := NewHTTPProvider()
-	ctx := context.Background()
-	if err := p.Start(ctx); !errors.Is(err, ErrNotImplemented) {
-		t.Errorf("Start err=%v", err)
-	}
-	if _, err := p.AddMagnet(ctx, AddDownloadRequest{MagnetURI: testMagnet}); !errors.Is(err, ErrNotImplemented) {
-		t.Errorf("AddMagnet err=%v", err)
-	}
-	if err := p.Pause(ctx, testInfohash); !errors.Is(err, ErrNotImplemented) {
-		t.Errorf("Pause err=%v", err)
-	}
-	if err := p.Resume(ctx, testInfohash); !errors.Is(err, ErrNotImplemented) {
-		t.Errorf("Resume err=%v", err)
-	}
-	if err := p.Remove(ctx, testInfohash, true); !errors.Is(err, ErrNotImplemented) {
-		t.Errorf("Remove err=%v", err)
-	}
-	if _, err := p.List(ctx); !errors.Is(err, ErrNotImplemented) {
-		t.Errorf("List err=%v", err)
-	}
-	if err := p.Close(); !errors.Is(err, ErrNotImplemented) {
-		t.Errorf("Close err=%v", err)
-	}
-	p.ApplyLimits(10, 10, 10) // não deve panicar
-}
+// O antigo TestHTTPStubReturnsNotImplemented foi substituído pela suíte
+// HTTP real em http_provider_test.go (HTTPProvider agora é funcional).

@@ -14,6 +14,8 @@ import {
   listDownloads,
   onDownloadsCompleted,
   onDownloadsProgress,
+  onDownloadsUpdated,
+  openExternal,
   pauseAllDownloads,
   pauseDownload,
   removeDownload,
@@ -41,6 +43,8 @@ function statusBadge(status: string): { label: string; className: string } {
       return { label: "Erro", className: "border-error/40 bg-error/10 text-error" };
     case "queued":
       return { label: "Na fila", className: "border-mesh-border bg-surface text-on-surface-variant" };
+    case "resolving":
+      return { label: "Resolvendo hoster…", className: "border-secondary/40 bg-primary/20 text-secondary-soft" };
     default:
       return { label: "Baixando", className: "border-secondary/40 bg-primary/20 text-secondary-soft" };
   }
@@ -71,14 +75,22 @@ export function Downloads() {
     const offCompleted = onDownloadsCompleted(() => {
       void reload();
     });
+    const offUpdated = onDownloadsUpdated(() => {
+      void reload();
+    });
     return () => {
       offProgress();
       offCompleted();
+      offUpdated();
     };
   }, [reload]);
 
   const actives = list.filter(
-    (item) => item.status === "downloading" || item.status === "seeding" || item.status === "queued",
+    (item) =>
+      item.status === "downloading" ||
+      item.status === "seeding" ||
+      item.status === "queued" ||
+      item.status === "resolving",
   );
   const paused = list.filter((item) => item.status === "paused");
   const completed = list.filter(
@@ -118,10 +130,11 @@ export function Downloads() {
 
   const renderCard = (item: DownloadProgress) => {
     const badge = statusBadge(item.status);
+    const isHTTP = item.protocol === "http";
     const isPausedLike = item.status === "paused" || item.status === "queued";
     const percent = Math.min(100, Math.max(0, item.progress_percent));
     const obtainingMetadata =
-      !item.has_metadata && (item.status === "downloading" || item.status === "queued");
+      !isHTTP && !item.has_metadata && (item.status === "downloading" || item.status === "queued");
     return (
       <article
         key={item.infohash}
@@ -133,10 +146,26 @@ export function Downloads() {
             <p className="mt-0.5 truncate font-mono text-mono-sm text-text-muted" title={item.save_dir}>
               {item.save_dir || "—"}
             </p>
+            {isHTTP && item.filename && (
+              <p className="mt-0.5 truncate font-mono text-mono-sm text-on-surface-variant" title={item.filename}>
+                {item.filename}
+              </p>
+            )}
           </div>
-          <span className={`shrink-0 rounded-sm border px-2 py-0.5 text-label-sm font-semibold ${badge.className}`}>
-            {obtainingMetadata ? "Obtendo metadados..." : badge.label}
-          </span>
+          <div className="flex shrink-0 flex-wrap items-center gap-gutter-sm">
+            <span
+              className={
+                isHTTP
+                  ? "rounded-sm border border-secondary/40 bg-primary/20 px-2 py-0.5 text-label-sm font-semibold text-secondary-soft"
+                  : "rounded-sm border border-mesh-border bg-surface-variant px-2 py-0.5 text-label-sm font-semibold text-on-surface-variant"
+              }
+            >
+              {isHTTP ? `HTTP • ${item.hoster_label || "Direto"}` : "Torrent"}
+            </span>
+            <span className={`rounded-sm border px-2 py-0.5 text-label-sm font-semibold ${badge.className}`}>
+              {obtainingMetadata ? "Obtendo metadados..." : badge.label}
+            </span>
+          </div>
         </div>
 
         {obtainingMetadata ? (
@@ -144,6 +173,12 @@ export function Downloads() {
             <span>Obtendo metadados...</span>
             <span>{item.peers_connected} peers</span>
           </p>
+        ) : isHTTP ? (
+          <div className="mt-gutter-md flex flex-wrap gap-gutter-xl font-mono text-mono-md text-on-surface-variant tabular-nums">
+            <span className="text-secondary-soft">{formatSpeed(item.download_speed_bps)}</span>
+            <span>{item.hoster_label || "HTTP Direto"}</span>
+            <span>ETA {formatETA(item.eta_seconds)}</span>
+          </div>
         ) : (
           <div className="mt-gutter-md flex flex-wrap gap-gutter-xl font-mono text-mono-md text-on-surface-variant tabular-nums">
             <span className="text-secondary-soft">{formatSpeed(item.download_speed_bps)}</span>
@@ -153,10 +188,23 @@ export function Downloads() {
         )}
 
         {item.error_message && (
-          <p className="mt-gutter-md flex items-start gap-gutter-sm rounded-control border border-error/40 bg-error/10 px-gutter-md py-gutter-sm text-body-sm text-error">
-            <AlertTriangle size={15} className="mt-0.5 shrink-0" />
-            <span className="min-w-0 break-all">{item.error_message}</span>
-          </p>
+          <>
+            <p className="mt-gutter-md flex items-start gap-gutter-sm rounded-control border border-error/40 bg-error/10 px-gutter-md py-gutter-sm text-body-sm text-error">
+              <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+              <span className="min-w-0 break-all">{item.error_message}</span>
+            </p>
+            {isHTTP && item.status === "error" && item.source_url && (
+              <div className="mt-gutter-sm">
+                <SecondaryButton
+                  className="px-gutter-md py-1.5"
+                  disabled={busy === item.infohash}
+                  onClick={() => void run(item.infohash, async () => openExternal(item.source_url ?? ""))}
+                >
+                  Abrir no Navegador
+                </SecondaryButton>
+              </div>
+            )}
+          </>
         )}
 
         <div
@@ -236,7 +284,7 @@ export function Downloads() {
       <div className="flex flex-wrap items-end justify-between gap-gutter-lg">
         <div>
           <h1 className="text-headline-lg font-bold text-on-surface">Downloads</h1>
-          <p className="mt-1 text-body-md text-on-surface-variant">Cliente BitTorrent nativo, em tempo real.</p>
+          <p className="mt-1 text-body-md text-on-surface-variant">Downloads via Torrent e HTTP, em tempo real.</p>
         </div>
         <div className="flex gap-gutter-md">
           <SecondaryButton onClick={() => void runAll(pauseAllDownloads)}>
@@ -294,7 +342,7 @@ export function Downloads() {
         <p className="py-section text-center text-body-md text-on-surface-variant">Carregando downloads…</p>
       ) : list.length === 0 ? (
         <p className="rounded-md border border-mesh-border bg-surface p-section text-center text-body-md text-on-surface-variant">
-          Nenhum download ainda. Abra um jogo em Explorar e escolha “Baixar via Torrent”.
+          Nenhum download ainda. Abra um jogo em Explorar e escolha uma opção de Torrent ou HTTP.
         </p>
       ) : (
         <>

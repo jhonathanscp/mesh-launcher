@@ -129,6 +129,9 @@ func (p *TorrentProvider) Start(ctx context.Context) error {
 	}
 	for i := range records {
 		rec := &records[i]
+		if rec.Protocol == ProtocolHTTP || !strings.HasPrefix(strings.ToLower(rec.MagnetURI), "magnet:") {
+			continue // fila HTTP é restaurada pelo HTTPProvider
+		}
 		if rec.Status == StatusCompleted || rec.Status == StatusError {
 			continue
 		}
@@ -400,7 +403,10 @@ func (p *TorrentProvider) currentLimits() providerLimits {
 
 // AddMagnet valida o infohash, persiste o download e inicia o torrent.
 func (p *TorrentProvider) AddMagnet(ctx context.Context, req AddDownloadRequest) (string, error) {
-	infohash, err := ExtractInfohash(req.MagnetURI)
+	if IsHTTPURI(req.EffectiveURI()) {
+		return "", fmt.Errorf("%w: use o HTTPProvider para URLs http(s)", ErrInvalidMagnet)
+	}
+	infohash, err := ExtractInfohash(req.EffectiveURI())
 	if err != nil {
 		return "", err
 	}
@@ -439,9 +445,10 @@ func (p *TorrentProvider) AddMagnet(ctx context.Context, req AddDownloadRequest)
 		Infohash:   infohash,
 		SteamAppID: req.SteamAppID,
 		Title:      title,
-		MagnetURI:  req.MagnetURI,
+		MagnetURI:  req.EffectiveURI(),
 		SaveDir:    saveDir,
 		Status:     StatusDownloading,
+		Protocol:   ProtocolTorrent,
 	}
 	if err := p.repo.Create(ctx, rec); err != nil {
 		return "", fmt.Errorf("downloader: persistir download: %w", err)
@@ -574,6 +581,9 @@ func (p *TorrentProvider) List(ctx context.Context) ([]DownloadProgress, error) 
 	out := make([]DownloadProgress, 0, len(records))
 	for i := range records {
 		rec := &records[i]
+		if rec.Protocol == ProtocolHTTP {
+			continue // HTTP aparece pela lista do HTTPProvider (mesma fila)
+		}
 		progress := DownloadProgress{
 			Infohash:        rec.Infohash,
 			SteamAppID:      rec.SteamAppID,
@@ -583,6 +593,9 @@ func (p *TorrentProvider) List(ctx context.Context) ([]DownloadProgress, error) 
 			TotalBytes:      rec.TotalBytes,
 			SaveDir:         rec.SaveDir,
 			ErrorMessage:    rec.ErrorMessage,
+			Protocol:        ProtocolTorrent,
+			HosterLabel:     "Torrent",
+			SourceURL:       rec.MagnetURI,
 			ETASeconds:      -1,
 		}
 

@@ -47,6 +47,10 @@ export namespace downloader {
 	    save_dir: string;
 	    has_metadata: boolean;
 	    error_message?: string;
+	    protocol: string;
+	    hoster_label?: string;
+	    filename?: string;
+	    source_url?: string;
 	    eta_seconds: number;
 	
 	    static createFrom(source: any = {}) {
@@ -68,6 +72,10 @@ export namespace downloader {
 	        this.save_dir = source["save_dir"];
 	        this.has_metadata = source["has_metadata"];
 	        this.error_message = source["error_message"];
+	        this.protocol = source["protocol"];
+	        this.hoster_label = source["hoster_label"];
+	        this.filename = source["filename"];
+	        this.source_url = source["source_url"];
 	        this.eta_seconds = source["eta_seconds"];
 	    }
 	}

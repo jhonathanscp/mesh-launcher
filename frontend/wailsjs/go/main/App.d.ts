@@ -85,6 +85,8 @@ export function SetCurrentRoute(arg1:string,arg2:string):Promise<void>;
 
 export function SetServerMirrorEnabled(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<repository.Source>;
 
+export function StartDownload(arg1:string,arg2:string,arg3:any,arg4:string):Promise<string>;
+
 export function StartMagnetDownload(arg1:string,arg2:string,arg3:any,arg4:string):Promise<string>;
 
 export function SyncAllSources():Promise<Array<sources.SyncResult>>;

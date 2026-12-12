@@ -19,15 +19,17 @@ type EventEmitter interface {
 	Emit(eventName string, data ...any)
 }
 
-// Eventos emitidos pelo TorrentProvider.
+// Eventos emitidos pelos providers de download (payloads via EventEmitter).
 const (
-	EventProgress  = "downloads:progress"
-	EventCompleted = "downloads:completed"
+	EventProgress  = "downloads:progress"  // payload: []DownloadProgress (fila unificada)
+	EventUpdated   = "downloads:updated"   // payload: DownloadProgress (transição de estado HTTP)
+	EventCompleted = "downloads:completed" // payload: DownloadProgress
 )
 
 // Status espelham repository.Download.Status (persistido no SQLite).
 const (
 	StatusQueued      = "queued"
+	StatusResolving   = "resolving" // HTTP: resolvendo o hoster antes do arquivo
 	StatusDownloading = "downloading"
 	StatusPaused      = "paused"
 	StatusSeeding     = "seeding"
@@ -35,14 +37,37 @@ const (
 	StatusError       = "error"
 )
 
-// AddDownloadRequest é o pedido de novo download via magnet.
+// Protocolos roteados pelo gerenciador unificado de fila.
+const (
+	ProtocolTorrent = "torrent" // magnet: / .torrent (motor BitTorrent)
+	ProtocolHTTP    = "http"    // http:// ou https:// (HTTPProvider)
+)
+
+// AddDownloadRequest é o pedido de novo download (magnet ou HTTP).
+// URI genérica tem precedência; MagnetURI é mantido por compatibilidade
+// com chamadores existentes.
 type AddDownloadRequest struct {
 	Title      string `json:"title"`
+	URI        string `json:"uri,omitempty"`
 	MagnetURI  string `json:"magnet_uri"`
 	SteamAppID *int64 `json:"steam_app_id,omitempty"`
 	SaveDir    string `json:"save_dir,omitempty"`
 	// SourceItemID, quando presente, referencia o item da fonte de origem.
 	SourceItemID *int64 `json:"source_item_id,omitempty"`
+}
+
+// EffectiveURI devolve a URI a baixar (campo genérico ou o legado magnet).
+func (r AddDownloadRequest) EffectiveURI() string {
+	if strings.TrimSpace(r.URI) != "" {
+		return strings.TrimSpace(r.URI)
+	}
+	return strings.TrimSpace(r.MagnetURI)
+}
+
+// IsHTTPURI informa se a URI é http:// ou https:// (rota HTTPProvider).
+func IsHTTPURI(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
 // DownloadProgress é a telemetria emitida para a UI (Evento downloads:progress).
@@ -63,6 +88,13 @@ type DownloadProgress struct {
 	HasMetadata bool `json:"has_metadata"`
 	// ErrorMessage é o último erro persistido (magnet/storage), se houver.
 	ErrorMessage string `json:"error_message,omitempty"`
+	// Protocolo/host do download: torrent ou http (+ hoster amigável).
+	Protocol    string `json:"protocol"`
+	HosterLabel string `json:"hoster_label,omitempty"`
+	// Filename é o nome real do arquivo HTTP (vazio em torrents).
+	Filename string `json:"filename,omitempty"`
+	// SourceURL é a URI original escolhida (magnet ou URL do hoster).
+	SourceURL string `json:"source_url,omitempty"`
 	// ETASeconds é -1 quando desconhecido (sem velocidade ou sem total).
 	ETASeconds int64 `json:"eta_seconds"`
 }
@@ -83,6 +115,8 @@ var (
 	ErrAlreadyExists  = errors.New("downloader: download já existe para este infohash")
 	ErrNotFound       = errors.New("downloader: download não encontrado")
 	ErrInvalidMagnet  = errors.New("downloader: magnet URI inválido")
+	ErrInvalidHTTP    = errors.New("downloader: URL HTTP inválida")
+	ErrUnsupportedHost = errors.New("downloader: hoster exige verificação manual ou não suporta download direto — abra o link no navegador")
 	ErrClosed         = errors.New("downloader: provider encerrado")
 	ErrNotImplemented = errors.New("downloader: funcionalidade ainda não habilitada")
 )

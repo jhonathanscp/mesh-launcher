@@ -111,17 +111,28 @@ type LibraryGame struct {
 	UpdatedAt        string  `json:"updated_at"`
 }
 
+// Protocolos persistidos na fila de downloads.
+const (
+	ProtocolTorrent = "torrent" // magnet: / .torrent
+	ProtocolHTTP    = "http"    // http:// ou https:// (hoster ou direto)
+)
+
 // Download é um registro persistente da fila do motor de downloads.
+// Para protocol="http", Infohash guarda o ID sintético "http-<sha256(url)>"
+// e MagnetURI guarda a URL original escolhida pelo usuário.
 type Download struct {
 	Infohash        string `json:"infohash"`
 	SteamAppID      *int64 `json:"steam_app_id,omitempty"`
 	Title           string `json:"title"`
 	MagnetURI       string `json:"magnet_uri"`
 	SaveDir         string `json:"save_dir"`
-	Status          string `json:"status"` // queued|downloading|paused|seeding|completed|error
+	Status          string `json:"status"` // queued|resolving|downloading|paused|seeding|completed|error
 	TotalBytes      int64  `json:"total_bytes"`
 	DownloadedBytes int64  `json:"downloaded_bytes"`
 	ErrorMessage    string `json:"error_message"`
+	Protocol        string `json:"protocol"`     // torrent | http
+	ResolvedURL     string `json:"resolved_url"` // URL direta após o resolvedor do hoster
+	Filename        string `json:"filename"`     // nome real do arquivo sendo baixado
 	CreatedAt       string `json:"created_at"`
 	UpdatedAt       string `json:"updated_at"`
 }

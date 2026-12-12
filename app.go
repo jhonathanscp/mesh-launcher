@@ -129,7 +129,14 @@ func (a *App) startup(ctx context.Context) {
 		WithTokenProvider(a.client)
 	a.syncer.SetServerBaseURL(cfgMgr.Config().ServerURL)
 
-	provider := downloader.NewTorrentProvider(a.downloads, cfgMgr, eventEmitter{ctx: ctx})
+	torrentProvider := downloader.NewTorrentProvider(a.downloads, cfgMgr, eventEmitter{ctx: ctx})
+	httpProvider := downloader.NewHTTPProvider(a.downloads, eventEmitter{ctx: ctx}, func() string {
+		if cfgMgr == nil {
+			return ""
+		}
+		return cfgMgr.Config().DefaultDownloadDir
+	})
+	provider := downloader.NewRoutedProvider(torrentProvider, httpProvider, eventEmitter{ctx: ctx})
 	a.torrentProvider = provider
 	if err := provider.Start(ctx); err != nil {
 		// Downloads não devem impedir a abertura da UI (resiliência offline).
@@ -824,18 +831,27 @@ func (a *App) requireDownloader() (downloader.DownloadProvider, error) {
 	return a.torrentProvider, nil
 }
 
-// StartMagnetDownload adiciona um magnet à fila e retorna o infohash.
-func (a *App) StartMagnetDownload(title, magnetURI string, steamAppID *int64, saveDir string) (string, error) {
+// StartDownload adiciona uma URI (magnet ou HTTP/HTTPS) à fila unificada
+// e retorna o ID do download (infohash ou id HTTP sintético). O roteamento
+// por protocolo é feito pelo RoutedProvider.
+func (a *App) StartDownload(title, uri string, steamAppID *int64, saveDir string) (string, error) {
 	provider, err := a.requireDownloader()
 	if err != nil {
 		return "", err
 	}
 	return provider.AddMagnet(a.appCtx(), downloader.AddDownloadRequest{
 		Title:      title,
-		MagnetURI:  magnetURI,
+		URI:        uri,
+		MagnetURI:  uri,
 		SteamAppID: steamAppID,
 		SaveDir:    saveDir,
 	})
+}
+
+// StartMagnetDownload é mantido por compatibilidade com bindings antigos;
+// delega para StartDownload (que também aceita URLs HTTP).
+func (a *App) StartMagnetDownload(title, magnetURI string, steamAppID *int64, saveDir string) (string, error) {
+	return a.StartDownload(title, magnetURI, steamAppID, saveDir)
 }
 
 // PauseDownload pausa um download em andamento.
@@ -1242,7 +1258,7 @@ func (a *App) PauseAllDownloads() error {
 		return err
 	}
 	for _, p := range list {
-		if p.Status == downloader.StatusDownloading || p.Status == downloader.StatusSeeding {
+		if p.Status == downloader.StatusDownloading || p.Status == downloader.StatusSeeding || p.Status == downloader.StatusResolving {
 			if err := provider.Pause(a.appCtx(), p.Infohash); err != nil {
 				return err
 			}

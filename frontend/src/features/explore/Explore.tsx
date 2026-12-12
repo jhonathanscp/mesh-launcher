@@ -14,15 +14,15 @@ import {
   getCatalogGameDetails,
   getExploreGames,
   listSources,
-  startMagnetDownload,
+  startDownload,
   type CatalogGame,
   type ExploreGame,
   type SourceItem,
 } from "../../shared/wails";
 import { PrimaryButton, SecondaryButton, Switch } from "../../shared/components/controls";
 import {
+  classifyURI,
   errorMessage,
-  firstMagnet,
   formatDate,
   parseStringArray,
 } from "../../shared/utils/format";
@@ -70,7 +70,7 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
   const [detailOptions, setDetailOptions] = useState<SourceItem[] | null>(null);
   const [sourceNames, setSourceNames] = useState<Map<string, string>>(new Map());
   const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
-  const [downloadingRawTitle, setDownloadingRawTitle] = useState<string | null>(null);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -150,21 +150,21 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
       });
   };
 
-  const downloadOption = async (item: SourceItem) => {
-    const magnet = firstMagnet(item.uris_json);
-    if (!magnet) {
-      setDownloadFeedback("Este release não possui magnet válido.");
-      return;
-    }
-    setDownloadingRawTitle(item.raw_title);
+  const downloadOption = async (item: SourceItem, uri: string) => {
+    const info = classifyURI(uri);
+    setDownloadingKey(`${item.id}:${uri}`);
     setDownloadFeedback(null);
     try {
-      const hash = await startMagnetDownload(item.raw_title, magnet, item.steam_app_id ?? selected?.steam_app_id);
-      setDownloadFeedback(`Download iniciado (${hash.slice(0, 8)}…). Acompanhe em Downloads.`);
+      await startDownload(item.raw_title, uri, item.steam_app_id ?? selected?.steam_app_id);
+      setDownloadFeedback(
+        info.protocol === "http"
+          ? `Download via ${info.label} iniciado. Acompanhe em Downloads.`
+          : "Download via Torrent iniciado. Acompanhe em Downloads.",
+      );
     } catch (err) {
       setDownloadFeedback(errorMessage(err));
     } finally {
-      setDownloadingRawTitle(null);
+      setDownloadingKey(null);
     }
   };
 
@@ -313,7 +313,7 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
             ) : (
               options.map((item) => {
                 const sourceName = sourceNames.get(item.source_id) ?? "Fonte local";
-                const busy = downloadingRawTitle === item.raw_title;
+                const uris = parseStringArray(item.uris_json);
                 return (
                   <article
                     key={item.id}
@@ -327,14 +327,46 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
                         <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums">
                           {item.file_size || "—"} • {formatDate(item.upload_date)}
                         </span>
+                        {uris.map((uri) => {
+                          const info = classifyURI(uri);
+                          return (
+                            <span
+                              key={uri}
+                              className={
+                                info.protocol === "http"
+                                  ? "rounded-sm border border-secondary/40 bg-primary/20 px-2 py-0.5 text-label-sm font-semibold text-secondary-soft"
+                                  : "rounded-sm border border-mesh-border bg-surface-variant px-2 py-0.5 text-label-sm font-semibold text-on-surface-variant"
+                              }
+                            >
+                              {info.label}
+                            </span>
+                          );
+                        })}
                       </div>
                       <h3 className="mt-gutter-xs truncate font-mono text-mono-md text-on-surface" title={item.raw_title}>
                         {item.raw_title}
                       </h3>
                     </div>
-                    <PrimaryButton disabled={busy || !firstMagnet(item.uris_json)} onClick={() => void downloadOption(item)}>
-                      <Download size={16} /> {busy ? "Iniciando…" : "Baixar via Torrent"}
-                    </PrimaryButton>
+                    <div className="flex shrink-0 flex-col gap-gutter-sm">
+                      {uris.length === 0 ? (
+                        <PrimaryButton disabled>Sem URI válida</PrimaryButton>
+                      ) : (
+                        uris.map((uri) => {
+                          const info = classifyURI(uri);
+                          const busy = downloadingKey === `${item.id}:${uri}`;
+                          return (
+                            <PrimaryButton key={uri} disabled={busy} onClick={() => void downloadOption(item, uri)}>
+                              <Download size={16} />{" "}
+                              {busy
+                                ? "Iniciando…"
+                                : info.protocol === "torrent"
+                                  ? "Baixar via Torrent"
+                                  : `Baixar via ${info.label}`}
+                            </PrimaryButton>
+                          );
+                        })
+                      )}
+                    </div>
                   </article>
                 );
               })

@@ -12,13 +12,16 @@ type DownloadsRepository struct{ db *sql.DB }
 func NewDownloads(db *sql.DB) *DownloadsRepository { return &DownloadsRepository{db: db} }
 
 const downloadColumns = `infohash, steam_app_id, title, magnet_uri, save_dir, status,
-	total_bytes, downloaded_bytes, error_message, created_at, updated_at`
+	total_bytes, downloaded_bytes, error_message, protocol, resolved_url, filename, created_at, updated_at`
 
 func scanDownload(d *Download, scan func(...any) error) error {
 	var appID sql.NullInt64
 	if err := scan(&d.Infohash, &appID, &d.Title, &d.MagnetURI, &d.SaveDir, &d.Status,
-		&d.TotalBytes, &d.DownloadedBytes, &d.ErrorMessage, &d.CreatedAt, &d.UpdatedAt); err != nil {
+		&d.TotalBytes, &d.DownloadedBytes, &d.ErrorMessage, &d.Protocol, &d.ResolvedURL, &d.Filename, &d.CreatedAt, &d.UpdatedAt); err != nil {
 		return err
+	}
+	if d.Protocol == "" {
+		d.Protocol = ProtocolTorrent
 	}
 	if appID.Valid {
 		v := appID.Int64
@@ -36,12 +39,15 @@ func (r *DownloadsRepository) Create(ctx context.Context, d *Download) error {
 	if d.Status == "" {
 		d.Status = StatusQueued
 	}
+	if d.Protocol == "" {
+		d.Protocol = ProtocolTorrent
+	}
 	_, err := r.db.ExecContext(ctx, `
 		INSERT INTO downloads(infohash, steam_app_id, title, magnet_uri, save_dir, status,
-			total_bytes, downloaded_bytes, error_message, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			total_bytes, downloaded_bytes, error_message, protocol, resolved_url, filename, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.Infohash, nullInt64(d.SteamAppID), d.Title, d.MagnetURI, d.SaveDir, d.Status,
-		d.TotalBytes, d.DownloadedBytes, d.ErrorMessage, d.CreatedAt, d.UpdatedAt)
+		d.TotalBytes, d.DownloadedBytes, d.ErrorMessage, d.Protocol, d.ResolvedURL, d.Filename, d.CreatedAt, d.UpdatedAt)
 	return err
 }
 
@@ -112,6 +118,22 @@ func (r *DownloadsRepository) UpdateProgress(ctx context.Context, infohash strin
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE downloads SET downloaded_bytes = ?, total_bytes = ?, updated_at = ? WHERE infohash = ?`,
 		downloadedBytes, totalBytes, nowUTC(), infohash)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res)
+}
+
+// UpdateDownloadState grava status, progresso e metadados de um download
+// HTTP (resolved_url/filename) em uma única atualização. Usado pelo
+// HTTPProvider a cada emissão de telemetria e nas transições de estado.
+func (r *DownloadsRepository) UpdateDownloadState(ctx context.Context, infohash, status string, downloadedBytes, totalBytes int64, errorMessage, resolvedURL, filename string) error {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE downloads
+		SET status = ?, downloaded_bytes = ?, total_bytes = ?, error_message = ?,
+			resolved_url = ?, filename = ?, updated_at = ?
+		WHERE infohash = ?`,
+		status, downloadedBytes, totalBytes, errorMessage, resolvedURL, filename, nowUTC(), infohash)
 	if err != nil {
 		return err
 	}

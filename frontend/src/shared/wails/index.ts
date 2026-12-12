@@ -201,6 +201,10 @@ export interface DownloadProgress {
   eta_seconds: number;
   has_metadata: boolean;
   error_message?: string;
+  protocol: string;
+  hoster_label?: string;
+  filename?: string;
+  source_url?: string;
 }
 
 // --- Etapa 3: conta, servidor, biblioteca e cloud saves ---
@@ -303,6 +307,12 @@ interface WailsAppBindings {
   SearchCatalog(query: string): Promise<CatalogSearchResult[]>;
   GetCatalogGameDetails(steamAppID: number): Promise<GameDetail>;
   // Etapa 2 — downloads
+  StartDownload(
+    title: string,
+    uri: string,
+    steamAppID?: number,
+    saveDir?: string,
+  ): Promise<string>;
   StartMagnetDownload(
     title: string,
     magnetURI: string,
@@ -357,6 +367,7 @@ interface MeshWindow {
   runtime?: {
     EventsOn(eventName: string, callback: (data: unknown) => void): void;
     EventsOff(eventName: string): void;
+    BrowserOpenURL(url: string): void;
   };
 }
 
@@ -462,6 +473,17 @@ export async function getCatalogGameDetails(steamAppID: number): Promise<GameDet
 }
 
 // --- Etapa 2 ---
+export async function startDownload(
+  title: string,
+  uri: string,
+  steamAppID?: number,
+  saveDir?: string,
+): Promise<string> {
+  const bindings = getBindings();
+  const fn = bindings.StartDownload ?? bindings.StartMagnetDownload;
+  return fn(title, uri, steamAppID, saveDir);
+}
+
 export async function startMagnetDownload(
   title: string,
   magnetURI: string,
@@ -485,6 +507,15 @@ export async function removeDownload(infohash: string, deleteFiles: boolean): Pr
 
 export async function listDownloads(): Promise<DownloadProgress[]> {
   return getBindings().ListDownloads();
+}
+
+/** Abre uma URL no navegador padrão do usuário (runtime Wails). */
+export async function openExternal(url: string): Promise<void> {
+  const wailsWindow = window as unknown as MeshWindow;
+  if (!wailsWindow.runtime?.BrowserOpenURL) {
+    throw new Error("Runtime do Wails indisponível para abrir o navegador.");
+  }
+  wailsWindow.runtime.BrowserOpenURL(url);
 }
 
 // --- Etapa 3: janela, conta, biblioteca, lote e cloud saves ---
@@ -593,6 +624,7 @@ export async function restoreCloudSave(appID: number, snapshotID: string): Promi
 // --- Eventos (downloads) — sempre via useEffect com cleanup (EventsOff) ---
 export const DOWNLOADS_PROGRESS_EVENT = "downloads:progress";
 export const DOWNLOADS_COMPLETED_EVENT = "downloads:completed";
+export const DOWNLOADS_UPDATED_EVENT = "downloads:updated";
 
 function onWailsEvent(eventName: string, callback: (data: unknown) => void): () => void {
   const wailsWindow = window as unknown as MeshWindow;
@@ -607,6 +639,13 @@ function onWailsEvent(eventName: string, callback: (data: unknown) => void): () 
 export function onDownloadsProgress(callback: (progress: DownloadProgress[]) => void): () => void {
   return onWailsEvent(DOWNLOADS_PROGRESS_EVENT, (data) => {
     callback(data as DownloadProgress[]);
+  });
+}
+
+/** Inscreve em `downloads:updated` (payload: DownloadProgress). Retorna a função de cleanup. */
+export function onDownloadsUpdated(callback: (progress: DownloadProgress) => void): () => void {
+  return onWailsEvent(DOWNLOADS_UPDATED_EVENT, (data) => {
+    callback(data as DownloadProgress);
   });
 }
 

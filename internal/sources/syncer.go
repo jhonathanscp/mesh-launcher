@@ -485,7 +485,7 @@ func (s *Syncer) persistAndMatch(ctx context.Context, src *repository.Source, pa
 		if normalized == "" {
 			continue
 		}
-		urisJSON, err := json.Marshal(d.MagnetURIs)
+		urisJSON, err := json.Marshal(d.AllURIs())
 		if err != nil {
 			return nil, err
 		}

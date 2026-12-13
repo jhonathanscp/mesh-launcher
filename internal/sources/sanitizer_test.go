@@ -20,7 +20,7 @@ func TestNormalizeTitle(t *testing.T) {
 		{"apóstrofo Baldur", "Baldur's Gate 3 - ElAmigos", "baldurs gate 3"},
 		{"versão solta", "Elden Ring v1.10.1", "elden ring"},
 		{"versão MULTi x64", "Elden Ring v1.10.1 MULTi12 x64", "elden ring"},
-		{"acentos preservados", "God of War Ragnarök [ElAmigos]", "god of war ragnarök"},
+		{"diacríticos removidos", "God of War Ragnarök [ElAmigos]", "god of war ragnarok"},
 		{"InsaneRamZes", "Hades II - InsaneRamZes", "hades ii"},
 		{"GOG em parênteses", "Stardew Valley (GOG)", "stardew valley"},
 		{"Steam Rip", "Hollow Knight Steam Rip", "hollow knight"},
@@ -52,6 +52,17 @@ func TestNormalizeTitle(t *testing.T) {
 		{"Director's Cut", "Death Stranding Director's Cut [FitGirl]", "death stranding directors cut"},
 		{"só tags", "[FitGirl Repack] (v1.04)", ""},
 		{"DLCs solto", "Some Game All DLCs", "some game"},
+		// SteamRIP e afins: sufixos promocionais (causa raiz do 0% local).
+		{"Stray Free Game", "Stray Free Game", "stray"},
+		{"Stray Free Download versão", "Stray Free Download (v1.5#368)", "stray"},
+		{"Free Download solto", "Wartales Free Download (v1.0.49946)", "wartales"},
+		{"Pre-Installed + extra", "Cyberpunk 2077 Pre-Installed + Phantom Liberty", "cyberpunk 2077"},
+		{"Build solto com número grande", "Red Dead Redemption 2 Build 1491.50 (DODI Repack)", "red dead redemption 2"},
+		{"Deluxe mantido na camada 1", "Dark Souls III – Deluxe Edition", "dark souls iii deluxe edition"},
+		{"e-comercial vira and", "Dungeons & Dragons", "dungeons and dragons"},
+		{"marca registrada some", "Some Game® Deluxe", "some game deluxe"},
+		{"rev e hotfix", "Some Game Rev. 3 HotFix 2", "some game"},
+		{"incluindo DLCs corta", "Some Game Including All DLCs", "some game"},
 	}
 
 	if len(cases) < 30 {

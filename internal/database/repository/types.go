@@ -17,7 +17,10 @@ type Source struct {
 	// fonte (sync condicional com If-None-Match).
 	ETag         string `json:"etag"`
 	LastModified string `json:"last_modified"`
-	CreatedAt    string `json:"created_at"`
+	// LinkedItems é a contagem de itens desta fonte já vinculados ao
+	// catálogo (steam_app_id NOT NULL), computada nas leituras.
+	LinkedItems int    `json:"linked_items"`
+	CreatedAt   string `json:"created_at"`
 }
 
 // SourceItem é uma entrada extraída de uma fonte (nunca enviada ao servidor).
@@ -55,10 +58,11 @@ type CatalogGame struct {
 
 // CatalogTitleRow é a linha mínima do catálogo para o matching local.
 type CatalogTitleRow struct {
-	SteamAppID     int64  `json:"steam_app_id"`
-	Title          string `json:"title"`
-	Slug           string `json:"slug"`
-	NormalizedName string `json:"normalized_name"`
+	SteamAppID      int64   `json:"steam_app_id"`
+	Title           string  `json:"title"`
+	Slug            string  `json:"slug"`
+	NormalizedName  string  `json:"normalized_name"`
+	PopularityScore float64 `json:"popularity_score"`
 }
 
 // ExploreGame é um card do Explorar unificado (100% catalog_cache), com a

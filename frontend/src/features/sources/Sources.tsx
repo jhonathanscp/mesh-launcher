@@ -345,7 +345,7 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
                     ? `Atualizado em ${formatDateTime(mirror.last_synced_at)}`
                     : "Nunca atualizada no servidor"}
                   {mirror.source_id
-                    ? ` • ${numberPtBR.format(mirror.local_items_count)} itens neste aparelho`
+                    ? ` • ${numberPtBR.format(mirror.local_linked_count)} vinculados de ${numberPtBR.format(mirror.local_items_count)} itens neste aparelho`
                     : ""}
                   {toggling ? (mirror.enabled ? " • Ativando…" : " • Desativando…") : ""}
                 </p>
@@ -438,6 +438,7 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
               <div className="flex flex-wrap items-center justify-between gap-gutter-md">
                 <p className="text-body-sm text-on-surface-variant tabular-nums">
                   <span className="font-mono text-mono-md text-on-surface">
+                    {numberPtBR.format(source.linked_items)} vinculados de{" "}
                     {numberPtBR.format(source.items_count)} itens
                   </span>{" "}
                   • {source.last_synced_at ? `Sincronizado em ${formatDateTime(source.last_synced_at)}` : "Nunca sincronizada"}

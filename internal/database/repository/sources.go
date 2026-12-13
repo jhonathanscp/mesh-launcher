@@ -18,12 +18,13 @@ type SourcesRepository struct{ db *sql.DB }
 
 func NewSources(db *sql.DB) *SourcesRepository { return &SourcesRepository{db: db} }
 
-const sourceColumns = "id, name, url, enabled, items_count, last_synced_at, last_error, etag, last_modified, created_at"
+const sourceColumns = `id, name, url, enabled, items_count, last_synced_at, last_error, etag, last_modified, created_at,
+	(SELECT COUNT(*) FROM source_items si WHERE si.source_id = sources.id AND si.steam_app_id IS NOT NULL)`
 
 func scanSource(s *Source, scan func(...any) error) error {
 	var enabled int
 	var lastSynced, lastError sql.NullString
-	if err := scan(&s.ID, &s.Name, &s.URL, &enabled, &s.ItemsCount, &lastSynced, &lastError, &s.ETag, &s.LastModified, &s.CreatedAt); err != nil {
+	if err := scan(&s.ID, &s.Name, &s.URL, &enabled, &s.ItemsCount, &lastSynced, &lastError, &s.ETag, &s.LastModified, &s.CreatedAt, &s.LinkedItems); err != nil {
 		return err
 	}
 	s.Enabled = enabled != 0
@@ -340,6 +341,78 @@ func (r *SourcesRepository) MarkResolveAttempted(ctx context.Context, titles []s
 	for _, t := range titles {
 		if _, err := stmt.ExecContext(ctx, t, attemptedAt); err != nil {
 			return fmt.Errorf("repository: registrar tentativa de resolução %q: %w", t, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// SetAppIDByRawTitle vincula o item de um título bruto específico de uma
+// fonte (usado pelo matcher em camadas, que avalia o título bruto).
+func (r *SourcesRepository) SetAppIDByRawTitle(ctx context.Context, sourceID, rawTitle string, steamAppID int64) (int64, error) {
+	res, err := r.db.ExecContext(ctx,
+		"UPDATE source_items SET steam_app_id = ? WHERE source_id = ? AND raw_title = ? AND steam_app_id IS NULL",
+		steamAppID, sourceID, rawTitle)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// ListAllSourceItems devolve todos os itens (para o re-matching completo
+// por versão do matcher, que reavalia o título bruto de cada um).
+func (r *SourcesRepository) ListAllSourceItems(ctx context.Context) ([]SourceItem, error) {
+	rows, err := r.db.QueryContext(ctx,
+		"SELECT "+itemColumns+" FROM source_items ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SourceItem{}
+	for rows.Next() {
+		var it SourceItem
+		if err := scanItem(&it, rows.Scan); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// RematchUpdate é uma atualização do re-matching em lote.
+type RematchUpdate struct {
+	ID              int64
+	NormalizedTitle string
+	// AppID nil preserva o vínculo atual (item já vinculado só tem o
+	// normalized_title renovado pela nova versão do sanitizador).
+	AppID *int64
+}
+
+// ApplyRematch aplica todas as atualizações de normalized_title/app_id
+// em uma única transação.
+func (r *SourcesRepository) ApplyRematch(ctx context.Context, updates []RematchUpdate) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, `
+		UPDATE source_items
+		SET normalized_title = ?, steam_app_id = COALESCE(?, steam_app_id)
+		WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, u := range updates {
+		var appID any
+		if u.AppID != nil {
+			appID = *u.AppID
+		}
+		if _, err := stmt.ExecContext(ctx, u.NormalizedTitle, appID, u.ID); err != nil {
+			return fmt.Errorf("repository: rematch item %d: %w", u.ID, err)
 		}
 	}
 	return tx.Commit()

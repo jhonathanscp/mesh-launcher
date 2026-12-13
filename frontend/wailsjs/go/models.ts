@@ -160,6 +160,7 @@ export namespace main {
 	    enabled: boolean;
 	    source_id?: string;
 	    local_items_count: number;
+	    local_linked_count: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new ServerMirror(source);
@@ -180,6 +181,7 @@ export namespace main {
 	        this.enabled = source["enabled"];
 	        this.source_id = source["source_id"];
 	        this.local_items_count = source["local_items_count"];
+	        this.local_linked_count = source["local_linked_count"];
 	    }
 	}
 	export class SessionStatus {
@@ -485,6 +487,7 @@ export namespace repository {
 	    last_error?: string;
 	    etag: string;
 	    last_modified: string;
+	    linked_items: number;
 	    created_at: string;
 	
 	    static createFrom(source: any = {}) {
@@ -502,6 +505,7 @@ export namespace repository {
 	        this.last_error = source["last_error"];
 	        this.etag = source["etag"];
 	        this.last_modified = source["last_modified"];
+	        this.linked_items = source["linked_items"];
 	        this.created_at = source["created_at"];
 	    }
 	}

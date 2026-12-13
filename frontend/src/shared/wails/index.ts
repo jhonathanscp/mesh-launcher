@@ -30,6 +30,7 @@ export interface Source {
   url: string;
   enabled: boolean;
   items_count: number;
+  linked_items: number;
   last_synced_at?: string;
   last_error?: string;
   created_at: string;
@@ -109,6 +110,7 @@ export interface ServerMirror {
   enabled: boolean;
   source_id?: string;
   local_items_count: number;
+  local_linked_count: number;
 }
 
 /** Card do Explorar unificado (binding GetExploreGames, 100% catálogo local). */

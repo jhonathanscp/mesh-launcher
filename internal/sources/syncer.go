@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -507,24 +508,31 @@ func (s *Syncer) persistAndMatch(ctx context.Context, src *repository.Source, pa
 	result := &SyncResult{SourceID: src.ID, ItemsCount: len(items), SyncedAt: syncedAt}
 	s.setPhase("matching")
 
-	// Matching 100% local em memória contra o catalog_cache: itens sem
-	// correspondência ficam com app_id NULL e nunca bloqueiam a sync.
-	index, err := s.buildTitleIndex(ctx)
+	// Matching em camadas 100% local contra o catalog_cache (matcher.go):
+	// itens sem correspondência ficam com app_id NULL e nunca bloqueiam
+	// a sync.
+	matcher, err := s.buildMatcher(ctx)
 	if err != nil {
 		s.markError(ctx, src.ID, err)
 		return result, err
 	}
-	matched := map[string]int64{}
+	type pendingLink struct {
+		rawTitle string
+		appID    int64
+	}
+	var links []pendingLink
+	matched := map[string]bool{}
 	distinct := map[string]bool{}
 	for _, it := range items {
 		distinct[it.NormalizedTitle] = true
-		if appID, ok := index[it.NormalizedTitle]; ok {
-			matched[it.NormalizedTitle] = appID
+		if appID := matcher.Match(it.RawTitle); appID > 0 {
+			links = append(links, pendingLink{rawTitle: it.RawTitle, appID: appID})
+			matched[it.NormalizedTitle] = true
 		}
 	}
 	s.noteResolveProgress(len(distinct)-len(matched), len(matched))
-	for title, appID := range matched {
-		if _, err := s.sources.SetAppIDByNormalizedTitle(ctx, title, appID); err != nil {
+	for _, link := range links {
+		if _, err := s.sources.SetAppIDByRawTitle(ctx, src.ID, link.rawTitle, link.appID); err != nil {
 			s.markError(ctx, src.ID, err)
 			return result, err
 		}
@@ -539,64 +547,101 @@ func (s *Syncer) persistAndMatch(ctx context.Context, src *repository.Source, pa
 	return result, nil
 }
 
-// buildTitleIndex monta normalized_name → app_id a partir do catálogo
-// local. Chaves: nome normalizado do servidor, título canônico passado
-// pelo MESMO sanitizador dos itens crus (NormalizeTitle) e o slug com
-// espaços — cobrindo variações de pontuação/tags dos repacks.
-func (s *Syncer) buildTitleIndex(ctx context.Context) (map[string]int64, error) {
+// buildMatcher monta o CatalogMatcher em camadas a partir do catálogo
+// local (com popularidade para desempate).
+func (s *Syncer) buildMatcher(ctx context.Context) (*CatalogMatcher, error) {
 	rows, err := s.catalog.ListCatalogTitleRows(ctx)
 	if err != nil {
 		return nil, err
 	}
-	index := make(map[string]int64, len(rows)*2)
-	add := func(key string, appID int64) {
-		if key == "" {
-			return
-		}
-		if _, exists := index[key]; !exists {
-			index[key] = appID
-		}
-	}
-	for _, row := range rows {
-		add(row.NormalizedName, row.SteamAppID)
-		add(NormalizeTitle(row.Title), row.SteamAppID)
-		add(strings.ReplaceAll(row.Slug, "-", " "), row.SteamAppID)
-		add(serverStyleNormalize(row.Title), row.SteamAppID)
-	}
-	return index, nil
+	return NewCatalogMatcher(rows), nil
 }
 
-// serverStyleNormalize espelha a normalização canônica do servidor
-// (minúsculas + espaços colapsados), usada como chave extra de matching.
-func serverStyleNormalize(s string) string {
-	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
-}
-
-// RematchUnlinked religa source_items com app_id NULL aos jogos recém-
-// sincronizados do catálogo. Retorna quantos títulos distintos foram
-// vinculados. É rápido (memória) e nunca chama a rede.
-func (s *Syncer) RematchUnlinked(ctx context.Context) (int, error) {
-	pending, err := s.sources.DistinctNormalizedTitlesWithoutAppID(ctx)
-	if err != nil {
-		return 0, err
+// EnsureMatcherVersion executa o re-matching completo quando a
+// MatcherVersion em catalog_meta está atrás da atual: reavalia TODOS os
+// source_items pelo título bruto salvo (renovando normalized_title pela
+// nova limpeza), vincula os que casarem em uma única transação e grava a
+// nova versão. Roda no startup/fluxos de rematch mesmo com fontes em 304.
+// Retorna quantos itens foram vinculados nesta passada.
+func (s *Syncer) EnsureMatcherVersion(ctx context.Context) (int, error) {
+	savedVersion := 0
+	if saved, found, err := s.catalog.GetCatalogMeta(ctx, matcherVersionMetaKey); err == nil && found {
+		if v, perr := strconv.Atoi(strings.TrimSpace(saved)); perr == nil {
+			savedVersion = v
+		}
 	}
-	if len(pending) == 0 {
+	if savedVersion >= MatcherVersion {
 		return 0, nil
 	}
-	index, err := s.buildTitleIndex(ctx)
+	matcher, err := s.buildMatcher(ctx)
 	if err != nil {
 		return 0, err
 	}
+	items, err := s.sources.ListAllSourceItems(ctx)
+	if err != nil {
+		return 0, err
+	}
+	updates := make([]repository.RematchUpdate, 0, len(items))
 	linked := 0
-	for _, title := range pending {
-		appID, ok := index[title]
-		if !ok {
+	for i := range items {
+		it := &items[i]
+		upd := repository.RematchUpdate{
+			ID:              it.ID,
+			NormalizedTitle: NormalizeTitle(it.RawTitle),
+		}
+		if it.SteamAppID == nil {
+			if appID := matcher.Match(it.RawTitle); appID > 0 {
+				v := appID
+				upd.AppID = &v
+				linked++
+			}
+		}
+		updates = append(updates, upd)
+	}
+	if err := s.sources.ApplyRematch(ctx, updates); err != nil {
+		return 0, err
+	}
+	if err := s.catalog.SetCatalogMeta(ctx, matcherVersionMetaKey, FormatMatcherVersion()); err != nil {
+		return linked, err
+	}
+	return linked, nil
+}
+
+// RematchUnlinked religa source_items com app_id NULL aos jogos do
+// catálogo. Primeiro aplica o upgrade de MatcherVersion (re-matching
+// completo, inclusive quando as fontes responderam 304); sem upgrade,
+// tenta vincular os pendentes com o matcher atual. Nunca chama a rede.
+func (s *Syncer) RematchUnlinked(ctx context.Context) (int, error) {
+	if linked, err := s.EnsureMatcherVersion(ctx); err != nil {
+		return 0, err
+	} else if linked > 0 {
+		return linked, nil
+	}
+	matcher, err := s.buildMatcher(ctx)
+	if err != nil {
+		return 0, err
+	}
+	items, err := s.sources.ListAllSourceItems(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var updates []repository.RematchUpdate
+	linked := 0
+	for i := range items {
+		it := &items[i]
+		if it.SteamAppID != nil {
 			continue
 		}
-		if _, err := s.sources.SetAppIDByNormalizedTitle(ctx, title, appID); err != nil {
-			return linked, err
+		if appID := matcher.Match(it.RawTitle); appID > 0 {
+			v := appID
+			updates = append(updates, repository.RematchUpdate{
+				ID: it.ID, NormalizedTitle: NormalizeTitle(it.RawTitle), AppID: &v,
+			})
+			linked++
 		}
-		linked++
+	}
+	if err := s.sources.ApplyRematch(ctx, updates); err != nil {
+		return linked, err
 	}
 	return linked, nil
 }
@@ -658,6 +703,11 @@ func (s *Syncer) SyncAll(ctx context.Context) (results []SyncResult, err error) 
 		if serr != nil {
 			errs = append(errs, fmt.Errorf("fonte %q (%s): %w", enabled[i].Name, enabled[i].URL, serr))
 		}
+	}
+	// Upgrade do matcher: re-matching completo dos itens já persistidos
+	// (cobre fontes que responderam 304 e não passaram pelo match novo).
+	if _, merr := s.EnsureMatcherVersion(ctx); merr != nil {
+		errs = append(errs, fmt.Errorf("re-matching por versão do matcher: %w", merr))
 	}
 	err = errors.Join(errs...)
 	return results, err

@@ -289,7 +289,7 @@ func (r *CatalogRepository) SetCatalogMeta(ctx context.Context, key, value strin
 // matching local em memória do sincronizador de fontes.
 func (r *CatalogRepository) ListCatalogTitleRows(ctx context.Context) ([]CatalogTitleRow, error) {
 	rows, err := r.db.QueryContext(ctx,
-		"SELECT steam_app_id, title, slug, normalized_name FROM catalog_cache ORDER BY steam_app_id")
+		"SELECT steam_app_id, title, slug, normalized_name, popularity_score FROM catalog_cache ORDER BY steam_app_id")
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +297,7 @@ func (r *CatalogRepository) ListCatalogTitleRows(ctx context.Context) ([]Catalog
 	out := []CatalogTitleRow{}
 	for rows.Next() {
 		var row CatalogTitleRow
-		if err := rows.Scan(&row.SteamAppID, &row.Title, &row.Slug, &row.NormalizedName); err != nil {
+		if err := rows.Scan(&row.SteamAppID, &row.Title, &row.Slug, &row.NormalizedName, &row.PopularityScore); err != nil {
 			return nil, err
 		}
 		out = append(out, row)

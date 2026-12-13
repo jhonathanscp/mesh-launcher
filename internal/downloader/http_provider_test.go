@@ -353,12 +353,20 @@ func TestGofileResolverAndDownload(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"data":{"token":"tok123"},"status":"ok"}`))
 	})
+	mux.HandleFunc("/js/wt.obf.js", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`function generateWT(t){return "wt-"+t;}`))
+	})
 	mux.HandleFunc("/contents/abc123", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("wt") != "tok123" {
+		if r.Header.Get("Authorization") != "Bearer tok123" || r.Header.Get("X-Website-Token") != "wt-tok123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"status":"error-token","data":{}}`))
+			return
+		}
+		if r.URL.Query().Get("pageSize") != "100" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"data":{"children":{"f1":{"name":"game.zip","type":"file","directLink":%q}}}}`, srv.URL+"/files/game.zip")
+		_, _ = fmt.Fprintf(w, `{"status":"ok","data":{"canAccess":true,"children":{"f1":{"name":"game.zip","type":"file","link":%q}}}}`, srv.URL+"/files/game.zip")
 	})
 	mux.HandleFunc("/files/game.zip", func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.Header.Get("Cookie"), "accountToken=tok123") {
@@ -370,7 +378,7 @@ func TestGofileResolverAndDownload(t *testing.T) {
 	srv = httptest.NewServer(mux)
 	defer srv.Close()
 
-	resolver := GofileResolver{APIBase: srv.URL}
+	resolver := &GofileResolver{APIBase: srv.URL, ScriptURL: srv.URL + "/js/wt.obf.js"}
 	if !resolver.Match("https://gofile.io/d/abc123") {
 		t.Fatal("Match deveria aceitar gofile /d/")
 	}

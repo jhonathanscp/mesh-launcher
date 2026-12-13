@@ -71,7 +71,7 @@ export function TitleBar({ health, healthError, downloadSpeedBPS }: TitleBarProp
       </div>
 
       <div className="flex items-center gap-gutter-md" style={noDragRegion}>
-        {update && (
+        {update && update.latest_version !== "0.0.0" && (
           <button
             type="button"
             title={`Versão ${update.latest_version} disponível${update.tag ? ` (${update.tag})` : ""}`}

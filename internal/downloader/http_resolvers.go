@@ -9,7 +9,12 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/dop251/goja"
 )
 
 // httpUserAgent é o UA enviado nas chamadas de API dos hosters e no
@@ -38,7 +43,7 @@ type HTTPResolver interface {
 func DefaultResolvers() []HTTPResolver {
 	return []HTTPResolver{
 		PixeldrainResolver{},
-		GofileResolver{},
+		&GofileResolver{},
 		BuzzheavierResolver{},
 		DirectResolver{},
 	}
@@ -147,28 +152,118 @@ func (PixeldrainResolver) Resolve(_ context.Context, _ *http.Client, rawURL stri
 
 // ---- Gofile ---------------------------------------------------------------
 
-// GofileResolver usa a API pública do Gofile: token guest, conteúdo da
-// pasta e o directLink (que exige o cookie accountToken no download).
+// GofileResolver usa a API atual do Gofile (verificado empiricamente):
+//  1. POST /accounts → token guest;
+//  2. X-Website-Token = generateWT(token) executando o /js/wt.obf.js
+//     oficial num interpretador JS puro Go (goja, zero CGO) — o script é
+//     baixado fresco a cada sessão porque o segredo rotaciona no servidor;
+//  3. GET /contents/{id} com Bearer + X-Website-Token → children[].link
+//     (URL direta file-*.gofile.io/download/...; download exige o cookie
+//     accountToken).
 type GofileResolver struct {
 	// APIBase é sobrescrevível em testes (httptest). Vazio = api.gofile.io.
 	APIBase string
+	// ScriptURL é a URL do wt.obf.js em testes. Vazio = gofile.io/js/wt.obf.js.
+	ScriptURL string
+
+	mu     sync.Mutex
+	script string
 }
 
-func (GofileResolver) Name() string { return "Gofile" }
+func (*GofileResolver) Name() string { return "Gofile" }
 
-func (r GofileResolver) Match(rawURL string) bool {
+func (*GofileResolver) Match(rawURL string) bool {
 	u, err := parseHTTPURL(rawURL)
 	return err == nil && hostIs(u.Hostname(), "gofile.io") && strings.HasPrefix(u.Path, "/d/")
 }
 
-func (r GofileResolver) base() string {
+func (r *GofileResolver) base() string {
 	if strings.TrimSpace(r.APIBase) != "" {
 		return strings.TrimRight(r.APIBase, "/")
 	}
 	return "https://api.gofile.io"
 }
 
-func (r GofileResolver) Resolve(ctx context.Context, client *http.Client, rawURL string) (*ResolvedDownload, error) {
+func (r *GofileResolver) scriptURL() string {
+	if strings.TrimSpace(r.ScriptURL) != "" {
+		return r.ScriptURL
+	}
+	return "https://gofile.io/js/wt.obf.js"
+}
+
+// fetchScript baixa (com cache em memória) o gerador wt.obf.js oficial.
+func (r *GofileResolver) fetchScript(ctx context.Context, client *http.Client) (string, error) {
+	r.mu.Lock()
+	if r.script != "" {
+		script := r.script
+		r.mu.Unlock()
+		return script, nil
+	}
+	r.mu.Unlock()
+
+	req, err := newAPIRequest(ctx, http.MethodGet, r.scriptURL(), nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("gofile: baixar wt.obf.js: %w", err)
+	}
+	body, _ := readLimited(resp, 1<<20)
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("gofile: wt.obf.js respondeu HTTP %d", resp.StatusCode)
+	}
+	r.mu.Lock()
+	r.script = string(body)
+	r.mu.Unlock()
+	return r.script, nil
+}
+
+// generateWebsiteToken executa generateWT(token) do wt.obf.js via goja
+// (puro Go). O script só usa primitivas de linguagem + navigator básico.
+func (r *GofileResolver) generateWebsiteToken(ctx context.Context, client *http.Client, token string) (string, error) {
+	script, err := r.fetchScript(ctx, client)
+	if err != nil {
+		return "", err
+	}
+	type result struct {
+		wt  string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		vm := goja.New()
+		if _, err := vm.RunString(`var navigator = {language: "pt-BR", userAgent: ` + strconv.Quote(httpUserAgent) + `, platform: "Win32"};`); err != nil {
+			done <- result{"", fmt.Errorf("gofile: preparar JS do token: %w", err)}
+			return
+		}
+		if _, err := vm.RunString(script); err != nil {
+			done <- result{"", fmt.Errorf("gofile: executar wt.obf.js: %w", err)}
+			return
+		}
+		fn, ok := vm.Get("generateWT").Export().(func(goja.FunctionCall) goja.Value)
+		if !ok {
+			done <- result{"", fmt.Errorf("gofile: generateWT indisponível no wt.obf.js")}
+			return
+		}
+		out := fn(goja.FunctionCall{Arguments: []goja.Value{vm.ToValue(token)}}).String()
+		if strings.TrimSpace(out) == "" {
+			done <- result{"", fmt.Errorf("gofile: generateWT retornou token vazio")}
+			return
+		}
+		done <- result{out, nil}
+	}()
+	select {
+	case res := <-done:
+		return res.wt, res.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-time.After(15 * time.Second):
+		return "", fmt.Errorf("gofile: tempo esgotado ao gerar token do site")
+	}
+}
+
+func (r *GofileResolver) Resolve(ctx context.Context, client *http.Client, rawURL string) (*ResolvedDownload, error) {
 	u, err := parseHTTPURL(rawURL)
 	if err != nil {
 		return nil, err
@@ -205,10 +300,26 @@ func (r GofileResolver) Resolve(ctx context.Context, client *http.Client, rawURL
 		token = parsed.Data.Token
 	}
 
-	// 2) Conteúdo: GET /contents/{id}?wt={token} → data.children[*].directLink.
-	contentsURL := base + "/contents/" + url.PathEscape(contentID) + "?wt=" + url.QueryEscape(token)
+	// 2) X-Website-Token atual: generateWT(token) via wt.obf.js (goja).
+	wt, err := r.generateWebsiteToken(ctx, client, token)
+	if err != nil {
+		return nil, err
+	}
+
+	// 3) Conteúdo: GET /contents/{id} com Bearer + X-Website-Token
+	//    → data.children[*].link (arquivo direto em file-*.gofile.io).
+	query := url.Values{
+		"page":         {"1"},
+		"pageSize":     {"100"},
+		"sortField":    {"name"},
+		"sortDirection": {"1"},
+	}
+	contentsURL := base + "/contents/" + url.PathEscape(contentID) + "?" + query.Encode()
 	req, err := newAPIRequest(ctx, http.MethodGet, contentsURL, map[string]string{
-		"Cookie": "accountToken=" + token,
+		"Authorization":   "Bearer " + token,
+		"X-Website-Token": wt,
+		"X-BL":            "pt-BR",
+		"Cookie":          "accountToken=" + token,
 	})
 	if err != nil {
 		return nil, err
@@ -218,33 +329,55 @@ func (r GofileResolver) Resolve(ctx context.Context, client *http.Client, rawURL
 		return nil, fmt.Errorf("gofile: consultar conteúdo: %w", err)
 	}
 	body, _ := readLimited(resp, 4<<20)
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("gofile: conteúdo respondeu HTTP %d", resp.StatusCode)
-	}
 	var parsed struct {
-		Data struct {
-			Children map[string]struct {
+		Status string `json:"status"`
+		Data   struct {
+			CanAccess  *bool `json:"canAccess"`
+			Children   map[string]struct {
 				Name       string `json:"name"`
 				Type       string `json:"type"`
+				Link       string `json:"link"`
 				DirectLink string `json:"directLink"`
 			} `json:"children"`
 			DirectLink string `json:"directLink"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("gofile: resposta de conteúdo inválida: %w", err)
+	_ = json.Unmarshal(body, &parsed)
+	if resp.StatusCode != http.StatusOK || parsed.Status != "ok" {
+		switch parsed.Status {
+		case "error-notPremium":
+			return nil, fmt.Errorf("%w: o Gofile exige conta premium para este conteúdo", ErrUnsupportedHost)
+		case "error-token", "error-wrongToken":
+			return nil, fmt.Errorf("gofile: token recusado pelo servidor (%s) — tente baixar novamente", parsed.Status)
+		case "":
+			return nil, fmt.Errorf("gofile: conteúdo respondeu HTTP %d", resp.StatusCode)
+		default:
+			return nil, fmt.Errorf("gofile: conteúdo retornou %s (HTTP %d)", parsed.Status, resp.StatusCode)
+		}
+	}
+	if parsed.Data.CanAccess != nil && !*parsed.Data.CanAccess {
+		return nil, fmt.Errorf("%w: conteúdo protegido por senha ou verificação no Gofile", ErrUnsupportedHost)
 	}
 
 	direct, filename := parsed.Data.DirectLink, ""
 	if direct == "" {
-		type child struct{ name, link string }
+		type child struct{ name, link string; isFile bool }
 		var files []child
 		for _, c := range parsed.Data.Children {
-			if c.DirectLink != "" {
-				files = append(files, child{c.Name, c.DirectLink})
+			link := c.Link
+			if link == "" {
+				link = c.DirectLink
+			}
+			if link != "" {
+				files = append(files, child{c.Name, link, c.Type == "file"})
 			}
 		}
-		sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
+		sort.Slice(files, func(i, j int) bool {
+			if files[i].isFile != files[j].isFile {
+				return files[i].isFile
+			}
+			return files[i].name < files[j].name
+		})
 		if len(files) > 0 {
 			direct, filename = files[0].link, files[0].name
 		}

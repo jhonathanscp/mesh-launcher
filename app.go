@@ -1413,6 +1413,52 @@ type LauncherUpdate struct {
 	Changelog      []serverclient.ChangelogEntry `json:"changelog,omitempty"`
 }
 
+// compareVersions compara versões A.B.C numéricas (com "v" inicial e
+// sufixos -pre/+build ignorados): >0 se a>b, <0 se a<b, 0 se iguais.
+// Entradas não numéricas caem para comparação de strings.
+func compareVersions(a, b string) int {
+	pa, oka := parseVersionParts(a)
+	pb, okb := parseVersionParts(b)
+	if !oka || !okb {
+		return strings.Compare(a, b)
+	}
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		var va, vb int
+		if i < len(pa) {
+			va = pa[i]
+		}
+		if i < len(pb) {
+			vb = pb[i]
+		}
+		if va != vb {
+			if va > vb {
+				return 1
+			}
+			return -1
+		}
+	}
+	return 0
+}
+
+func parseVersionParts(v string) ([]int, bool) {
+	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "v"))
+	if v == "" {
+		return nil, false
+	}
+	if i := strings.IndexAny(v, "-+"); i >= 0 {
+		v = v[:i]
+	}
+	var out []int
+	for _, part := range strings.Split(v, ".") {
+		n, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil || n < 0 {
+			return nil, false
+		}
+		out = append(out, n)
+	}
+	return out, len(out) > 0
+}
+
 // CheckLauncherUpdate consulta GET /api/v1/releases/latest (startup da UI).
 func (a *App) CheckLauncherUpdate() (*LauncherUpdate, error) {
 	if a.client == nil {
@@ -1430,7 +1476,9 @@ func (a *App) CheckLauncherUpdate() (*LauncherUpdate, error) {
 	if rel.Windows != nil {
 		url = rel.Windows.URL
 	}
-	available := latest != "" && latest != currentVersion && latest != "v"+currentVersion
+	// Só há atualização quando a versão do servidor é ESTRITAMENTE maior
+	// (o servidor pode responder "0.0.0" como placeholder sem release).
+	available := latest != "" && compareVersions(latest, currentVersion) > 0
 	return &LauncherUpdate{
 		Available:      available,
 		CurrentVersion: currentVersion,

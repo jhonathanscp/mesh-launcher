@@ -16,6 +16,8 @@ import (
 	"github.com/jhonathanscp/mesh-launcher/internal/config"
 	"github.com/jhonathanscp/mesh-launcher/internal/database"
 	"github.com/jhonathanscp/mesh-launcher/internal/database/repository"
+	"github.com/jhonathanscp/mesh-launcher/internal/runner"
+	"github.com/jhonathanscp/mesh-launcher/internal/savesync"
 	"github.com/jhonathanscp/mesh-launcher/internal/serverclient"
 	"github.com/jhonathanscp/mesh-launcher/internal/sources"
 )
@@ -83,6 +85,8 @@ func newTestApp(t *testing.T, handler http.Handler) *App {
 	app.syncer = sources.NewSyncer(app.sources, app.catalog).
 		WithTokenProvider(app.client)
 	app.syncer.SetServerBaseURL(srv.URL)
+	app.saveSyncer = savesync.NewSyncer(app.library, app.catalog, app.client, nil)
+	app.gameRunner = runner.New(app.library, app.client, app.saveSyncer, nil)
 	return app
 }
 
@@ -258,20 +262,29 @@ func TestAppSaveListRemoveLibraryGamePreservesPlaytime(t *testing.T) {
 	}
 }
 
-func TestAppEtapa5Stubs(t *testing.T) {
+func TestAppEtapa5Bindings(t *testing.T) {
 	app := newTestApp(t, authMux())
 
-	for name, err := range map[string]error{
-		"LaunchGame":       app.LaunchGame(1091500),
-		"BackupSaveNow":    app.BackupSaveNow(1091500),
-		"RestoreCloudSave": app.RestoreCloudSave(1091500, "snap-1"),
-	} {
-		if !errors.Is(err, errRunnerEtapa5) {
-			t.Errorf("%s: err=%v, want errRunnerEtapa5", name, err)
-		}
-		if !strings.Contains(err.Error(), "Etapa 5") {
-			t.Errorf("%s: mensagem deveria mencionar a Etapa 5: %v", name, err)
-		}
+	if got := app.GetRunningGameAppID(); got != 0 {
+		t.Errorf("GetRunningGameAppID = %d, want 0 sem jogo rodando", got)
+	}
+	// Jogo não vinculado: o runner real consulta o SQLite e falha claro.
+	if err := app.LaunchGame(1091500); err == nil || !strings.Contains(err.Error(), "não vinculado") {
+		t.Errorf("LaunchGame sem vínculo: err=%v", err)
+	}
+	// Cloud Saves exigem sessão (auth gate da Etapa 7).
+	if err := app.BackupSaveNow(1091500); !errors.Is(err, errNotAuthenticated) {
+		t.Errorf("BackupSaveNow sem login: err=%v, want errNotAuthenticated", err)
+	}
+	if err := app.RestoreCloudSave(1091500, "snap-1"); !errors.Is(err, errNotAuthenticated) {
+		t.Errorf("RestoreCloudSave sem login: err=%v, want errNotAuthenticated", err)
+	}
+	if _, err := app.CheckSaveConflict(1091500); !errors.Is(err, errNotAuthenticated) {
+		t.Errorf("CheckSaveConflict sem login: err=%v, want errNotAuthenticated", err)
+	}
+	// Sem jogo vinculado, não há pasta de save resolvível.
+	if _, err := app.ResolveGameSaveDir(1091500); err == nil {
+		t.Error("ResolveGameSaveDir sem vínculo deveria falhar")
 	}
 }
 

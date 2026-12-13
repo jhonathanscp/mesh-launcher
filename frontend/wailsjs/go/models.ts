@@ -84,6 +84,46 @@ export namespace downloader {
 
 export namespace main {
 	
+	export class LauncherUpdate {
+	    available: boolean;
+	    current_version: string;
+	    latest_version: string;
+	    tag: string;
+	    url?: string;
+	    changelog?: serverclient.ChangelogEntry[];
+	
+	    static createFrom(source: any = {}) {
+	        return new LauncherUpdate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.available = source["available"];
+	        this.current_version = source["current_version"];
+	        this.latest_version = source["latest_version"];
+	        this.tag = source["tag"];
+	        this.url = source["url"];
+	        this.changelog = this.convertValues(source["changelog"], serverclient.ChangelogEntry);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class SaveLibraryGameRequest {
 	    steam_app_id: number;
 	    title: string;
@@ -468,6 +508,39 @@ export namespace repository {
 
 }
 
+export namespace savesync {
+	
+	export class ConflictCheck {
+	    has_conflict: boolean;
+	    reason?: string;
+	    cloud_sha256?: string;
+	    local_sha256?: string;
+	    last_synced_sha256?: string;
+	    latest_snapshot_id?: string;
+	    latest_note?: string;
+	    latest_created_at?: string;
+	    save_dir?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ConflictCheck(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.has_conflict = source["has_conflict"];
+	        this.reason = source["reason"];
+	        this.cloud_sha256 = source["cloud_sha256"];
+	        this.local_sha256 = source["local_sha256"];
+	        this.last_synced_sha256 = source["last_synced_sha256"];
+	        this.latest_snapshot_id = source["latest_snapshot_id"];
+	        this.latest_note = source["latest_note"];
+	        this.latest_created_at = source["latest_created_at"];
+	        this.save_dir = source["save_dir"];
+	    }
+	}
+
+}
+
 export namespace serverclient {
 	
 	export class User {
@@ -542,6 +615,20 @@ export namespace serverclient {
 		    }
 		    return a;
 		}
+	}
+	export class ChangelogEntry {
+	    type: string;
+	    description: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChangelogEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.type = source["type"];
+	        this.description = source["description"];
+	    }
 	}
 	export class SaveSnapshot {
 	    id: string;

@@ -22,6 +22,8 @@ import (
 	"github.com/jhonathanscp/mesh-launcher/internal/database"
 	"github.com/jhonathanscp/mesh-launcher/internal/database/repository"
 	"github.com/jhonathanscp/mesh-launcher/internal/downloader"
+	"github.com/jhonathanscp/mesh-launcher/internal/runner"
+	"github.com/jhonathanscp/mesh-launcher/internal/savesync"
 	"github.com/jhonathanscp/mesh-launcher/internal/serverclient"
 	"github.com/jhonathanscp/mesh-launcher/internal/sources"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -42,6 +44,8 @@ type App struct {
 
 	syncer          *sources.Syncer
 	torrentProvider downloader.DownloadProvider
+	gameRunner      *runner.Runner
+	saveSyncer      *savesync.Syncer
 
 	// catalogMu serializa as sincronizações incrementais do catálogo
 	// (startup/login/SyncAllSources compartilham a mesma execução).
@@ -124,6 +128,9 @@ func (a *App) startup(ctx context.Context) {
 	a.downloads = repository.NewDownloads(db)
 	a.library = repository.NewLibrary(db)
 
+	a.saveSyncer = savesync.NewSyncer(a.library, a.catalog, a.client, eventEmitter{ctx: ctx})
+	a.gameRunner = runner.New(a.library, a.client, a.saveSyncer, eventEmitter{ctx: ctx})
+
 	a.syncer = sources.NewSyncer(a.sources, a.catalog).
 		WithEventEmitter(eventEmitter{ctx: ctx}).
 		WithTokenProvider(a.client)
@@ -169,6 +176,9 @@ func (a *App) shutdown(ctx context.Context) {
 // OnShutdown do Wails e pelo item "Sair" da bandeja).
 func (a *App) closeResources() {
 	a.shutdownOnce.Do(func() {
+		if a.gameRunner != nil {
+			_ = a.gameRunner.Close()
+		}
 		if a.torrentProvider != nil {
 			_ = a.torrentProvider.Close()
 		}
@@ -1287,7 +1297,7 @@ func (a *App) ResumeAllDownloads() error {
 	return nil
 }
 
-// --- Cloud Saves: leitura/exclusão + stubs da Etapa 5 (Etapa 3) ---
+// --- Cloud Saves + Game Runner (Etapa 5) ---
 
 // ListGameCloudSaves lista o histórico de snapshots do jogo no servidor.
 func (a *App) ListGameCloudSaves(appID int64) (*serverclient.GameSnapshotsResponse, error) {
@@ -1319,21 +1329,112 @@ func (a *App) DeleteGameCloudSave(appID int64, snapshotID string) error {
 	return err
 }
 
-// errRunnerEtapa5 é o aviso claro exibido pelos botões que dependem do
-// runner/savesync completos da Etapa 5.
-var errRunnerEtapa5 = errors.New("runner e Cloud Save automáticos serão ativados na Etapa 5")
+func (a *App) requireSaveSync() error {
+	if a.saveSyncer == nil {
+		return fmt.Errorf("mesh-launcher: sincronizador de saves não inicializado")
+	}
+	return a.requireAuth()
+}
 
-// LaunchGame será ligado ao runner na Etapa 5.
+// LaunchGame inicia o jogo via runner (árvore de processos, playtime e
+// auto-sync pós-sessão). Bloqueia um segundo jogo simultâneo.
 func (a *App) LaunchGame(appID int64) error {
-	return fmt.Errorf("mesh-launcher: jogar %d: %w", appID, errRunnerEtapa5)
+	if a.gameRunner == nil {
+		return fmt.Errorf("mesh-launcher: runner não inicializado")
+	}
+	return a.gameRunner.Launch(a.appCtx(), appID)
 }
 
-// BackupSaveNow será ligado ao savesync na Etapa 5.
+// GetRunningGameAppID devolve o jogo em execução (0 = nenhum).
+func (a *App) GetRunningGameAppID() int64 {
+	if a.gameRunner == nil {
+		return 0
+	}
+	return a.gameRunner.RunningAppID()
+}
+
+// CheckSaveConflict verifica (antes de jogar) se a nuvem tem um save
+// divergente do local, para a UI perguntar se deve restaurar.
+func (a *App) CheckSaveConflict(appID int64) (*savesync.ConflictCheck, error) {
+	if err := a.requireSaveSync(); err != nil {
+		return nil, err
+	}
+	res, err := a.saveSyncer.CheckBeforeLaunch(a.appCtx(), appID)
+	if err != nil {
+		_ = a.handleAuthError(err)
+	}
+	return res, err
+}
+
+// ResolveGameSaveDir devolve a pasta de save efetiva (custom ou catálogo).
+func (a *App) ResolveGameSaveDir(appID int64) (string, error) {
+	if a.saveSyncer == nil {
+		return "", fmt.Errorf("mesh-launcher: sincronizador de saves não inicializado")
+	}
+	return a.saveSyncer.ResolveSaveDir(a.appCtx(), appID)
+}
+
+// BackupSaveNow envia o save local atual para a nuvem (dedupe por SHA-256).
 func (a *App) BackupSaveNow(appID int64) error {
-	return fmt.Errorf("mesh-launcher: backup do jogo %d: %w", appID, errRunnerEtapa5)
+	if err := a.requireSaveSync(); err != nil {
+		return err
+	}
+	err := a.saveSyncer.BackupNow(a.appCtx(), appID)
+	if err != nil {
+		_ = a.handleAuthError(err)
+	}
+	return err
 }
 
-// RestoreCloudSave será ligado ao savesync (com backup preventivo) na Etapa 5.
+// RestoreCloudSave baixa o snapshot com backup preventivo local obrigatório.
 func (a *App) RestoreCloudSave(appID int64, snapshotID string) error {
-	return fmt.Errorf("mesh-launcher: restaurar snapshot %s do jogo %d: %w", snapshotID, appID, errRunnerEtapa5)
+	if err := a.requireSaveSync(); err != nil {
+		return err
+	}
+	err := a.saveSyncer.RestoreSnapshot(a.appCtx(), appID, snapshotID)
+	if err != nil {
+		_ = a.handleAuthError(err)
+	}
+	return err
+}
+
+// currentVersion é a versão do launcher comparada com /releases/latest.
+const currentVersion = "1.0.0"
+
+// LauncherUpdate resume o resultado da verificação de atualização.
+type LauncherUpdate struct {
+	Available      bool                        `json:"available"`
+	CurrentVersion string                      `json:"current_version"`
+	LatestVersion  string                      `json:"latest_version"`
+	Tag            string                      `json:"tag"`
+	URL            string                      `json:"url,omitempty"`
+	Changelog      []serverclient.ChangelogEntry `json:"changelog,omitempty"`
+}
+
+// CheckLauncherUpdate consulta GET /api/v1/releases/latest (startup da UI).
+func (a *App) CheckLauncherUpdate() (*LauncherUpdate, error) {
+	if a.client == nil {
+		return nil, fmt.Errorf("mesh-launcher: cliente do servidor não inicializado")
+	}
+	rel, err := a.client.GetLatestRelease(a.appCtx())
+	if err != nil {
+		return nil, err
+	}
+	latest := strings.TrimSpace(rel.Version)
+	if latest == "" {
+		latest = strings.TrimPrefix(strings.TrimSpace(rel.Tag), "v")
+	}
+	url := ""
+	if rel.Windows != nil {
+		url = rel.Windows.URL
+	}
+	available := latest != "" && latest != currentVersion && latest != "v"+currentVersion
+	return &LauncherUpdate{
+		Available:      available,
+		CurrentVersion: currentVersion,
+		LatestVersion:  latest,
+		Tag:            rel.Tag,
+		URL:            url,
+		Changelog:      rel.Changelog,
+	}, nil
 }

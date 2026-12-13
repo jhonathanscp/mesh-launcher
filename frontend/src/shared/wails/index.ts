@@ -350,12 +350,53 @@ interface WailsAppBindings {
   // Etapa 3 — downloads em lote
   PauseAllDownloads(): Promise<void>;
   ResumeAllDownloads(): Promise<void>;
-  // Etapa 3 — cloud saves (leitura/exclusão) e stubs da Etapa 5
+  // Etapa 5 — cloud saves e game runner
   ListGameCloudSaves(appID: number): Promise<GameSnapshotsResponse>;
   DeleteGameCloudSave(appID: number, snapshotID: string): Promise<void>;
   LaunchGame(appID: number): Promise<void>;
+  GetRunningGameAppID(): Promise<number>;
+  CheckSaveConflict(appID: number): Promise<SaveConflict>;
+  ResolveGameSaveDir(appID: number): Promise<string>;
   BackupSaveNow(appID: number): Promise<void>;
   RestoreCloudSave(appID: number, snapshotID: string): Promise<void>;
+  // Etapa 6 — atualização do launcher
+  CheckLauncherUpdate(): Promise<LauncherUpdate>;
+}
+
+export interface SaveConflict {
+  has_conflict: boolean;
+  reason?: string;
+  cloud_sha256?: string;
+  local_sha256?: string;
+  last_synced_sha256?: string;
+  latest_snapshot_id?: string;
+  latest_note?: string;
+  latest_created_at?: string;
+  save_dir?: string;
+}
+
+export interface LauncherUpdate {
+  available: boolean;
+  current_version: string;
+  latest_version: string;
+  tag: string;
+  url?: string;
+  changelog?: Array<{ type: string; description: string }>;
+}
+
+export interface GameStateEvent {
+  app_id: number;
+  state: string;
+  pid?: number;
+  started_at?: string;
+}
+
+export interface SaveSyncEvent {
+  app_id: number;
+  sha256?: string;
+  snapshot_id?: string;
+  action: string;
+  message?: string;
 }
 
 interface MeshWindow {
@@ -621,6 +662,22 @@ export async function restoreCloudSave(appID: number, snapshotID: string): Promi
   return getBindings().RestoreCloudSave(appID, snapshotID);
 }
 
+export async function getRunningGameAppID(): Promise<number> {
+  return getBindings().GetRunningGameAppID();
+}
+
+export async function checkSaveConflict(appID: number): Promise<SaveConflict> {
+  return getBindings().CheckSaveConflict(appID);
+}
+
+export async function resolveGameSaveDir(appID: number): Promise<string> {
+  return getBindings().ResolveGameSaveDir(appID);
+}
+
+export async function checkLauncherUpdate(): Promise<LauncherUpdate> {
+  return getBindings().CheckLauncherUpdate();
+}
+
 // --- Eventos (downloads) — sempre via useEffect com cleanup (EventsOff) ---
 export const DOWNLOADS_PROGRESS_EVENT = "downloads:progress";
 export const DOWNLOADS_COMPLETED_EVENT = "downloads:completed";
@@ -646,6 +703,23 @@ export function onDownloadsProgress(callback: (progress: DownloadProgress[]) => 
 export function onDownloadsUpdated(callback: (progress: DownloadProgress) => void): () => void {
   return onWailsEvent(DOWNLOADS_UPDATED_EVENT, (data) => {
     callback(data as DownloadProgress);
+  });
+}
+
+export const GAMES_STATE_EVENT = "games:state";
+export const SAVES_SYNCED_EVENT = "saves:synced";
+
+/** Inscreve em `games:state` (payload: GameStateEvent). Retorna a função de cleanup. */
+export function onGamesState(callback: (event: GameStateEvent) => void): () => void {
+  return onWailsEvent(GAMES_STATE_EVENT, (data) => {
+    callback(data as GameStateEvent);
+  });
+}
+
+/** Inscreve em `saves:synced` (payload: SaveSyncEvent). Retorna a função de cleanup. */
+export function onSavesSynced(callback: (event: SaveSyncEvent) => void): () => void {
+  return onWailsEvent(SAVES_SYNCED_EVENT, (data) => {
+    callback(data as SaveSyncEvent);
   });
 }
 

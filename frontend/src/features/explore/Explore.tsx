@@ -274,7 +274,7 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
                 </ul>
               ) : (
                 <p className="mt-gutter-md text-body-sm text-on-surface-variant">
-                  Nenhum caminho conhecido ainda — será detectado na Etapa 5.
+                  Nenhum caminho de save conhecido no catálogo para este jogo.
                 </p>
               )}
             </div>

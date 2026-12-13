@@ -249,7 +249,7 @@ Todas as tabelas abaixo são criadas na migration inicial `internal/database/mig
       ]
     }
     ```
-  - Filtrar e validar URIs que começam com `magnet:?` (ignorando entradas sem magnet válido).
+  - Preservar URIs `magnet:?` e URLs `http://`/`https://` válidas (classificadas por protocolo/hoster), ignorando esquemas não suportados.
 - [x] Implementar `internal/sources/sanitizer.go`:
   - Pipeline determinístico para extrair o título base do jogo a partir de nomes sujos de releases:
     1. Remover blocos entre colchetes `[...]` e parênteses `(...)` (ex.: `[FitGirl Repack]`, `[DODI Repack]`, `(v1.04 + DLCs)`).
@@ -276,7 +276,7 @@ Todas as tabelas abaixo são criadas na migration inicial `internal/database/mig
   - Calcular velocidade instantânea (média móvel de 3s para evitar oscilação brusca na UI) e tempo estimado (`ETA`).
   - Emitir evento `downloads:progress` a cada `1s` via `EventEmitter` enquanto houver downloads ativos.
   - Ao atingir `100%`, atualizar status para `completed` (ou `seeding` se `seed_after_complete` estiver ativo) e emitir evento `downloads:completed`.
-- [x] Criar `internal/downloader/http_stub.go` implementando a interface `DownloadProvider` como stub estruturado para futuros downloads diretos HTTP (v2).
+- [x] Implementar `HTTPProvider` real (`http_provider.go` + `http_resolvers.go`: Pixeldrain/Gofile/Buzzheavier/direto, pause/resume com Range, guarda anti-HTML) integrado à fila unificada via `RoutedProvider` — substitui o stub HTTP original.
 - [x] Escrever testes unitários validando parsing de `magnet:`/`infohash`, transição de estados (`downloading` -> `paused` -> `resumed` -> `removed`) e cálculo de ETA/velocidade.
 
 ---
@@ -326,29 +326,33 @@ Todas as tabelas abaixo são criadas na migration inicial `internal/database/mig
 ### Etapa 5: Game Runner Multi-OS & Automação de Cloud Save
 *Objetivo: Rastrear sessões de jogo com precisão e automatizar backup/restauração de saves com segurança.*
 
-- [ ] Implementar `internal/runner`:
+- [x] Implementar `internal/runner`:
   - `process_windows.go` (`//go:build windows`): iniciar o processo via `exec.Command` (configurando `Dir` como o diretório do `.exe`) e monitorar não apenas o PID principal, mas toda a árvore de processos filhos (evitando falso encerramento quando jogos abrem via launcher intermediário).
   - `process_linux.go` (`//go:build linux`): iniciar executável nativo ou via Wine/Proton configurado e monitorar grupo de processos via `/proc`.
   - Ao encerrar o jogo, calcular a duração da sessão em minutos, somar ao `playtime_minutes` no SQLite e chamar `serverclient.UpsertLibraryGame` em background (enfileirando retry local caso esteja offline).
-- [ ] Implementar `internal/savesync`:
+- [x] Implementar `internal/savesync`:
   - `paths_windows.go` (`//go:build windows`): resolver variáveis estilo Windows (`%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%`, `%PUBLIC%`, `%PROGRAMDATA%`, `%DOCUMENTS%`) e curingas de ID de usuário (ex.: pastas numéricas do Steam/Ubisoft) para localizar a pasta real no disco.
   - `paths_linux.go` (`//go:build linux`): resolver caminhos XDG (`~/.config`, `~/.local/share`) e prefixos Wine/Proton (`~/.local/share/Steam/steamapps/compatdata/{appId}/pfx/drive_c/...`).
   - `zip_safe.go`: compactar recursivamente a pasta de save em `.zip` temporário, calcular `SHA-256` em hex minúsculo e validar extrações contra *Zip Slip* (`..`, caminhos absolutos, symlinks).
   - **Fluxo Pré-Jogo (`SyncBeforeLaunch`):** Se o usuário estiver logado e `auto_cloud_save` estiver ativo, consultar `GET /api/v1/saves/{appId}`; se o snapshot mais recente na nuvem diferir do `last_synced_sha256` local, emitir evento para a UI perguntar se deseja restaurar antes de abrir o jogo (criando obrigatoriamente um backup `.zip` preventivo local antes de sobrescrever).
   - **Fluxo Pós-Jogo (`SyncAfterExit`):** Compactar a pasta de save, calcular `SHA-256` e, se for diferente de `last_synced_sha256`, enviar automaticamente via `POST /api/v1/saves/{appId}` com nota `"Auto-sync pós-sessão"`, atualizando `last_synced_sha256` no SQLite.
-- [ ] Escrever testes unitários para expansão de variáveis `%APPDATA%`/`%USERPROFILE%`, compactação/extração segura contra *Zip Slip*, backup preventivo local e detecção de alteração por `SHA-256`.
+- [x] Escrever testes unitários para expansão de variáveis `%APPDATA%`/`%USERPROFILE%`, compactação/extração segura contra *Zip Slip*, backup preventivo local e detecção de alteração por `SHA-256`.
+
+> **Nota da Etapa 5 (2026-12-13):** `savesync` completo (`zip_safe.go` com validação pré-extração contra Zip Slip/symlinks/drive letters, `paths_windows/linux` com XDG e Wine/Proton, `syncer.go` com `ResolveSaveDir`/`CheckBeforeLaunch`/`RestoreSnapshot` com backup preventivo obrigatório/`BackupNow`/`SyncAfterExit` com dedupe por SHA-256 e evento `saves:synced`) e `runner` completo (trava de um jogo por vez, árvore de processos via Toolhelp32 no Windows e `/proc` no Linux, `games:state`, playtime/`last_played_at` no SQLite, `UpsertLibraryGame` e `SyncAfterExit` ao encerrar). Bindings `LaunchGame`/`GetRunningGameAppID`/`CheckSaveConflict`/`ResolveGameSaveDir`/`BackupSaveNow`/`RestoreCloudSave` reais; Biblioteca com modal pré-jogo de conflito, indicador “Em Execução” e drawer reativo a `saves:synced`.
 
 ---
 
 ### Etapa 6: Empacotamento Windows, Build Linux & Release
 *Objetivo: Gerar o instalador de produção para Windows, validar o binário Linux e preparar distribuição.*
 
-- [ ] Configurar `build/windows/installer/` (NSIS) garantindo detecção/instalação automática do **Microsoft Edge WebView2 Runtime** caso ausente no Windows do usuário.
-- [ ] Validar compilação e empacotamento em ambos os alvos:
+- [x] Configurar `build/windows/installer/` (NSIS) garantindo detecção/instalação automática do **Microsoft Edge WebView2 Runtime** caso ausente no Windows do usuário.
+- [x] Validar compilação e empacotamento em ambos os alvos:
   - Linux nativo: `wails build -tags webkit2_41`
   - Windows 64-bit: `wails build -platform windows/amd64 -nsis`
-- [ ] Implementar verificação discreta de atualização no startup (`GET /api/v1/releases/latest`) exibindo um banner na barra superior quando houver versão mais nova disponível no `mesh-server`.
-- [ ] Configurar workflow opcional de GitHub Actions (`.github/workflows/release.yml`) em runner `windows-latest` para gerar automaticamente o instalador `Mesh-Setup-<versao>-amd64.exe` e imprimir seu hash `SHA-256` para cadastro no `DESKTOP_RELEASE_JSON` do `mesh-server`.
+- [x] Implementar verificação discreta de atualização no startup (`GET /api/v1/releases/latest`) exibindo um banner na barra superior quando houver versão mais nova disponível no `mesh-server`.
+- [x] Configurar workflow opcional de GitHub Actions (`.github/workflows/release.yml`) em runner `windows-latest` para gerar automaticamente o instalador `Mesh-Setup-<versao>-amd64.exe` e imprimir seu hash `SHA-256` para cadastro no `DESKTOP_RELEASE_JSON` do `mesh-server`.
+
+> **Nota da Etapa 6 (2026-12-13):** `build/windows/installer/project.nsi` (template oficial Wails v2 com `wails.webview2runtime`: detecta o runtime pelo registro e instala o bootstrapper silenciosamente; instalador validado localmente com NSIS 3.13 gerando `mesh-launcher-amd64-installer.exe`); `CheckLauncherUpdate` + badge “Atualização” na `TitleBar`; `.github/workflows/release.yml` em tags `v*` com jobs Windows (NSIS, `Mesh-Setup-<versao>-amd64.exe` + SHA-256 no summary) e Linux (`webkit2_41`) publicando checksums na GitHub Release. O build Linux é validado no CI (requer WebKitGTK nativo); localmente valida-se `GOOS=linux go vet ./internal/...`.
 
 ---
 

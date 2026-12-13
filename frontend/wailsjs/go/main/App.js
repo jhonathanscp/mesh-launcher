@@ -10,6 +10,14 @@ export function BackupSaveNow(arg1) {
   return window['go']['main']['App']['BackupSaveNow'](arg1);
 }
 
+export function CheckLauncherUpdate() {
+  return window['go']['main']['App']['CheckLauncherUpdate']();
+}
+
+export function CheckSaveConflict(arg1) {
+  return window['go']['main']['App']['CheckSaveConflict'](arg1);
+}
+
 export function CheckServerHealth() {
   return window['go']['main']['App']['CheckServerHealth']();
 }
@@ -32,6 +40,10 @@ export function GetCurrentUser() {
 
 export function GetExploreGames(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['GetExploreGames'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function GetRunningGameAppID() {
+  return window['go']['main']['App']['GetRunningGameAppID']();
 }
 
 export function GetSessionStatus() {
@@ -108,6 +120,10 @@ export function RemoveLibraryGame(arg1) {
 
 export function RemoveSource(arg1) {
   return window['go']['main']['App']['RemoveSource'](arg1);
+}
+
+export function ResolveGameSaveDir(arg1) {
+  return window['go']['main']['App']['ResolveGameSaveDir'](arg1);
 }
 
 export function RestoreCloudSave(arg1, arg2) {

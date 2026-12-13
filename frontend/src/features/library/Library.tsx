@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangle,
   CloudUpload,
   FolderOpen,
   HardDrive,
@@ -10,12 +11,17 @@ import {
 } from "lucide-react";
 import {
   backupSaveNow,
+  checkSaveConflict,
   deleteGameCloudSave,
   getCatalogGameDetails,
+  getRunningGameAppID,
   launchGame,
   listGameCloudSaves,
   listLibraryGames,
+  onGamesState,
+  onSavesSynced,
   removeLibraryGame,
+  resolveGameSaveDir,
   restoreCloudSave,
   saveLibraryGame,
   searchCatalog,
@@ -24,6 +30,7 @@ import {
   selectExecutableFile,
   type GameSnapshotsResponse,
   type LibraryGame,
+  type SaveConflict,
 } from "../../shared/wails";
 import { Modal } from "../../shared/components/Modal";
 import {
@@ -59,6 +66,9 @@ export function Library() {
   const [notice, setNotice] = useState<string | null>(null);
   const [linkOpen, setLinkOpen] = useState(false);
   const [savesGame, setSavesGame] = useState<LibraryGame | null>(null);
+  const [runningAppID, setRunningAppID] = useState(0);
+  const [launchBusy, setLaunchBusy] = useState(false);
+  const [conflict, setConflict] = useState<{ game: LibraryGame; check: SaveConflict } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -88,6 +98,30 @@ export function Library() {
     void load();
   }, [load]);
 
+  // Estado "Em Execução" em tempo real (games:state do runner).
+  useEffect(() => {
+    let cancelled = false;
+    getRunningGameAppID()
+      .then((id) => {
+        if (!cancelled) setRunningAppID(id);
+      })
+      .catch(() => undefined);
+    const offState = onGamesState((event) => {
+      setRunningAppID(event.state === "running" ? event.app_id : 0);
+      if (event.state === "stopped") void load();
+    });
+    const offSynced = onSavesSynced(() => {
+      void listLibraryGames()
+        .then(setGames)
+        .catch(() => undefined);
+    });
+    return () => {
+      cancelled = true;
+      offState();
+      offSynced();
+    };
+  }, [load]);
+
   const filtered = games.filter((game) => {
     if (filter === "installed") return game.exe_path.trim() !== "";
     if (filter === "pending") return !game.last_synced_sha256;
@@ -96,12 +130,54 @@ export function Library() {
   const installedCount = games.filter((g) => g.exe_path.trim() !== "").length;
   const pendingCount = games.filter((g) => !g.last_synced_sha256).length;
 
-  const handlePlay = async (game: LibraryGame) => {
-    setNotice(null);
+  const doLaunch = async (game: LibraryGame) => {
+    setLaunchBusy(true);
     try {
       await launchGame(game.steam_app_id);
+      setRunningAppID(game.steam_app_id);
     } catch (err) {
       setNotice(errorMessage(err));
+    } finally {
+      setLaunchBusy(false);
+    }
+  };
+
+  const handlePlay = async (game: LibraryGame) => {
+    setNotice(null);
+    if (runningAppID !== 0) {
+      setNotice(
+        runningAppID === game.steam_app_id
+          ? "Este jogo já está em execução."
+          : "Já existe um jogo em execução — feche-o antes de abrir outro.",
+      );
+      return;
+    }
+    // Conflito pré-jogo: nuvem divergente do save local. Sem sessão ou
+    // offline, joga direto do save local (nunca bloqueia o jogo).
+    try {
+      const check = await checkSaveConflict(game.steam_app_id);
+      if (check.has_conflict) {
+        setConflict({ game, check });
+        return;
+      }
+    } catch {
+      // sem sessão/offline: segue para o lançamento local
+    }
+    await doLaunch(game);
+  };
+
+  const handleRestoreAndLaunch = async () => {
+    if (!conflict) return;
+    const { game, check } = conflict;
+    setLaunchBusy(true);
+    try {
+      await restoreCloudSave(game.steam_app_id, check.latest_snapshot_id ?? "");
+      setConflict(null);
+      await doLaunch(game);
+    } catch (err) {
+      setNotice(errorMessage(err));
+    } finally {
+      setLaunchBusy(false);
     }
   };
 
@@ -212,8 +288,11 @@ export function Library() {
                     </p>
                   )}
                   <div className="mt-auto flex flex-wrap gap-gutter-sm pt-gutter-md">
-                    <PrimaryButton onClick={() => void handlePlay(game)}>
-                      <Play size={16} /> Jogar
+                    <PrimaryButton
+                      disabled={launchBusy || runningAppID !== 0}
+                      onClick={() => void handlePlay(game)}
+                    >
+                      <Play size={16} /> {runningAppID === game.steam_app_id ? "Em Execução" : "Jogar"}
                     </PrimaryButton>
                     <SecondaryButton onClick={() => setSavesGame(game)}>
                       <CloudUpload size={16} /> Cloud Saves
@@ -239,6 +318,67 @@ export function Library() {
         />
       )}
       {savesGame && <CloudSavesModal game={savesGame} onClose={() => setSavesGame(null)} />}
+
+      {conflict && (
+        <Modal
+          title="Conflito de Cloud Save"
+          subtitle={`${conflict.game.title} possui um save na nuvem diferente do save local atual.`}
+          onClose={() => setConflict(null)}
+          footer={
+            <>
+              <SecondaryButton disabled={launchBusy} onClick={() => setConflict(null)}>
+                Cancelar
+              </SecondaryButton>
+              <SecondaryButton
+                disabled={launchBusy}
+                onClick={() => {
+                  const game = conflict.game;
+                  setConflict(null);
+                  void doLaunch(game);
+                }}
+              >
+                Jogar sem restaurar
+              </SecondaryButton>
+              <PrimaryButton disabled={launchBusy} onClick={() => void handleRestoreAndLaunch()}>
+                <CloudUpload size={16} /> {launchBusy ? "Restaurando…" : "Restaurar da nuvem e jogar"}
+              </PrimaryButton>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-gutter-md text-body-md text-on-surface-variant">
+            <p className="flex items-start gap-gutter-sm rounded-control border border-warning/40 bg-warning/10 px-gutter-lg py-gutter-md text-warning">
+              <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+              <span>
+                Restaurar substitui o save local pelo snapshot da nuvem. Um backup preventivo do
+                save atual é guardado automaticamente na pasta de backups do Mesh antes de
+                substituir qualquer arquivo.
+              </span>
+            </p>
+            <dl className="grid grid-cols-[110px_1fr] gap-gutter-sm font-mono text-mono-sm tabular-nums">
+              <dt className="text-on-surface-variant">Nuvem</dt>
+              <dd className="text-on-surface">
+                {conflict.check.latest_snapshot_id ? shortHash(conflict.check.cloud_sha256 ?? "") : "—"}
+                {conflict.check.latest_created_at
+                  ? ` • ${formatDateTime(conflict.check.latest_created_at)}`
+                  : ""}
+                {conflict.check.latest_note ? ` • ${conflict.check.latest_note}` : ""}
+              </dd>
+              <dt className="text-on-surface-variant">Local</dt>
+              <dd className="text-on-surface">
+                {conflict.check.local_sha256 ? shortHash(conflict.check.local_sha256) : "sem save local"}
+              </dd>
+              {conflict.check.save_dir && (
+                <>
+                  <dt className="text-on-surface-variant">Pasta</dt>
+                  <dd className="break-all text-on-surface" title={conflict.check.save_dir}>
+                    {conflict.check.save_dir}
+                  </dd>
+                </>
+              )}
+            </dl>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -449,7 +589,7 @@ function LinkGameModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
           <div>
             <p className="text-label-lg font-semibold text-on-surface">Backup automático na nuvem</p>
             <p className="text-body-sm text-on-surface-variant">
-              Sincroniza o save ao iniciar/encerrar a sessão (Etapa 5).
+              Sincroniza o save ao encerrar a sessão e verifica conflitos antes de jogar.
             </p>
           </div>
           <Switch checked={autoCloud} onChange={setAutoCloud} label="Backup automático na nuvem" />
@@ -468,6 +608,7 @@ function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [resolvedDir, setResolvedDir] = useState<string>("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -485,13 +626,34 @@ function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => 
     void load();
   }, [load]);
 
+  useEffect(() => {
+    let cancelled = false;
+    resolveGameSaveDir(game.steam_app_id)
+      .then((dir) => {
+        if (!cancelled) setResolvedDir(dir);
+      })
+      .catch(() => undefined);
+    const offSynced = onSavesSynced((event) => {
+      if (event.app_id === game.steam_app_id) void load();
+    });
+    return () => {
+      cancelled = true;
+      offSynced();
+    };
+  }, [game.steam_app_id, load]);
+
   const saveDir =
-    game.custom_save_path || data?.save_paths_win[0] || "Detectada automaticamente na Etapa 5";
+    resolvedDir ||
+    game.custom_save_path ||
+    data?.save_paths_win[0] ||
+    "Nenhuma pasta conhecida — vincule uma pasta customizada no jogo ou sincronize o catálogo.";
 
   const handleRestore = async (snapshotID: string) => {
     setNotice(null);
     try {
       await restoreCloudSave(game.steam_app_id, snapshotID);
+      setNotice("Save restaurado da nuvem (backup preventivo do save anterior guardado localmente).");
+      await load();
     } catch (err) {
       setNotice(errorMessage(err));
     }
@@ -501,6 +663,8 @@ function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => 
     setNotice(null);
     try {
       await backupSaveNow(game.steam_app_id);
+      setNotice("Backup enviado para a nuvem.");
+      await load();
     } catch (err) {
       setNotice(errorMessage(err));
     }
@@ -565,7 +729,7 @@ function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => 
           </p>
         ) : !data || data.snapshots.length === 0 ? (
           <p className="text-body-md text-on-surface-variant">
-            Nenhum snapshot na nuvem ainda. Fazer Backup Agora será ativado na Etapa 5.
+            Nenhum snapshot na nuvem ainda. Use “Fazer Backup Agora” para enviar o primeiro save.
           </p>
         ) : (
           <div className="overflow-hidden rounded-control border border-mesh-border">

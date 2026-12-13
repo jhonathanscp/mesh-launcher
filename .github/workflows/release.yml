@@ -1,0 +1,108 @@
+name: Release
+
+# Publica instalador Windows (NSIS + WebView2 bootstrapper) e binário Linux
+# a cada tag v*. Os SHA-256 são impressos no summary do workflow para
+# cadastro manual no DESKTOP_RELEASE_JSON do mesh-server.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows (NSIS)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Instalar NSIS e Wails v2
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          go install github.com/wailsapp/wails/v2/cmd/wails@latest
+      - name: Build Windows amd64 (-nsis, CGO desligado)
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: wails build -platform windows/amd64 -nsis
+      - name: Renomear instalador e gerar SHA-256
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          $installer = Get-ChildItem build/bin/*installer*.exe | Select-Object -First 1
+          $named = "build/bin/Mesh-Setup-$version-amd64.exe"
+          Copy-Item $installer.FullName $named -Force
+          $hash = (Get-FileHash $named -Algorithm SHA256).Hash.ToLower()
+          "$hash  $(Split-Path $named -Leaf)" | Set-Content -Encoding ascii build/bin/checksums-windows.txt
+          Add-Content $env:GITHUB_STEP_SUMMARY "`n## Windows`n- Artefato: Mesh-Setup-$version-amd64.exe`n- SHA256: ``$hash``"
+          Write-Host "SHA256=$hash"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            build/bin/Mesh-Setup-*.exe
+            build/bin/checksums-windows.txt
+
+  linux:
+    name: Linux (webkit2_41)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Dependências do sistema (GTK/WebKitGTK 4.1)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+      - name: Instalar Wails v2
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+      - name: Build Linux (webkit2_41)
+        run: wails build -tags webkit2_41
+      - name: Renomear binário e gerar SHA-256
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          named="build/bin/Mesh-Launcher-${version}-linux-amd64"
+          cp build/bin/mesh-launcher "$named"
+          (cd build/bin && sha256sum "Mesh-Launcher-${version}-linux-amd64" > checksums-linux.txt)
+          hash="$(cut -d' ' -f1 build/bin/checksums-linux.txt)"
+          echo "## Linux" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Artefato: Mesh-Launcher-${version}-linux-amd64" >> "$GITHUB_STEP_SUMMARY"
+          echo "- SHA256: \`$hash\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "SHA256=$hash"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            build/bin/Mesh-Launcher-*-linux-amd64
+            build/bin/checksums-linux.txt
+
+  release:
+    name: GitHub Release
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Mesh Launcher ${{ github.ref_name }}
+          files: dist/*

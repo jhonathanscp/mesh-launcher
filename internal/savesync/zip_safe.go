@@ -18,13 +18,11 @@ import (
 // SHA-256 hex minúsculo do conteúdo. O chamador é responsável por apagar
 // o arquivo temporário após o upload.
 func CreateSaveZip(dir string) (zipPath string, sha256Hex string, err error) {
-	info, err := os.Stat(dir)
+	resolvedDir, err := resolveZipSource(dir)
 	if err != nil {
-		return "", "", fmt.Errorf("savesync: pasta de save não encontrada (%s): %w", dir, err)
+		return "", "", err
 	}
-	if !info.IsDir() {
-		return "", "", fmt.Errorf("savesync: %s não é uma pasta", dir)
-	}
+	dir = resolvedDir
 
 	tmp, err := os.CreateTemp("", "mesh-save-*.zip")
 	if err != nil {
@@ -105,6 +103,39 @@ func CreateSaveZip(dir string) (zipPath string, sha256Hex string, err error) {
 		return "", "", err
 	}
 	return tmpPath, sum, nil
+}
+
+// resolveZipSource aceita pasta, arquivo regular ou padrão de arquivo
+// (caminhos do Ludusavi como ...\Slot_1\Data.sav ou ...\*.sav): um
+// arquivo é compactado junto de sua pasta pai; um padrão expande para
+// o primeiro match antes da mesma normalização.
+func resolveZipSource(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", fmt.Errorf("savesync: caminho de save vazio")
+	}
+	if strings.ContainsAny(filepath.Base(path), "*?") {
+		matches, err := filepath.Glob(path)
+		if err != nil {
+			return "", fmt.Errorf("savesync: padrão de save inválido (%s): %w", path, err)
+		}
+		if len(matches) == 0 {
+			return "", fmt.Errorf("savesync: nenhum arquivo corresponde a %s", path)
+		}
+		path = matches[0]
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("savesync: pasta de save não encontrada (%s): %w", path, err)
+	}
+	if info.IsDir() {
+		return path, nil
+	}
+	parent := filepath.Dir(path)
+	if !isExistingDir(parent) {
+		return "", fmt.Errorf("savesync: pasta de save não encontrada (%s)", parent)
+	}
+	return parent, nil
 }
 
 func hashFileSHA256(zipPath string) (string, error) {

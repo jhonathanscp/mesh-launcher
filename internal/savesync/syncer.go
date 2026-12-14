@@ -118,13 +118,17 @@ func (s *Syncer) ResolveSaveDir(ctx context.Context, appID int64) (string, error
 	}
 	if strings.TrimSpace(game.CustomSavePath) != "" {
 		expanded := ExpandPath(game.CustomSavePath, appID)
-		if matches := expandWildcards(expanded); len(matches) > 0 {
-			for _, m := range matches {
-				if isExistingDir(m) {
-					return m, nil
-				}
+		targets := resolveSaveTargets(expandWildcards(expanded))
+		if len(targets) == 0 {
+			targets = resolveSaveTargets([]string{expanded})
+		}
+		for _, target := range targets {
+			if isExistingDir(target) {
+				return target, nil
 			}
-			return matches[0], nil
+		}
+		if len(targets) > 0 {
+			return targets[0], nil
 		}
 		return expanded, nil
 	}
@@ -140,13 +144,17 @@ func (s *Syncer) ResolveSaveDir(ctx context.Context, appID int64) (string, error
 		}
 	}
 
-	var candidates []string
+	// O manifesto do Ludusavi frequentemente registra o caminho de um
+	// ARQUIVO (Data.sav) ou um padrão (*.sav) em vez da pasta: normaliza
+	// tudo para uma pasta compactável antes de escolher o candidato.
+	var resolved []string
 	for _, p := range patterns {
 		if strings.TrimSpace(p) == "" {
 			continue
 		}
-		candidates = append(candidates, expandWildcards(ExpandPath(p, appID))...)
+		resolved = append(resolved, expandWildcards(ExpandPath(p, appID))...)
 	}
+	candidates := resolveSaveTargets(resolved)
 	for _, c := range candidates {
 		if isExistingDir(c) {
 			return c, nil

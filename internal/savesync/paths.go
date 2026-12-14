@@ -88,10 +88,25 @@ func expandWildcards(pattern string) []string {
 		return []string{pattern}
 	}
 	sep := string(filepath.Separator)
-	segments := strings.Split(filepath.Clean(pattern), sep)
-	results := []string{""}
+	// Preserva a raiz do volume: filepath.Join("C:", "Users") devolveria
+	// "C:Users" (caminho relativo ao diretório corrente da unidade), o que
+	// quebraria padrões absolutos do Ludusavi como
+	// %LOCALAPPDATA%\...\Slots\Slot_1\*.sav.
+	volume := filepath.VolumeName(pattern)
+	rest := strings.TrimPrefix(pattern, volume)
+	rooted := strings.HasPrefix(rest, sep) || strings.HasPrefix(rest, "/")
+	rest = strings.TrimLeft(rest, `/\`)
+	root := ""
+	switch {
+	case volume != "":
+		root = volume + sep
+	case rooted:
+		root = sep
+	}
+	segments := strings.Split(filepath.Clean(rest), sep)
+	results := []string{root}
 	for _, seg := range segments {
-		if seg == "" {
+		if seg == "" || seg == "." {
 			continue
 		}
 		var next []string
@@ -150,4 +165,62 @@ func isNumericName(name string) bool {
 func isExistingDir(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
+}
+
+// resolveSaveTargets normaliza caminhos resolvidos de save em pastas
+// compactáveis, preservando a ordem e removendo duplicatas:
+//  1. pasta existente → mantida;
+//  2. arquivo existente (ex.: ...\Slot_1\Data.sav) → pasta pai;
+//  3. padrão de arquivo (ex.: ...\*.sav) sem match → pasta pai, quando
+//     ela existe e contém arquivos correspondentes;
+//  4. caminho irresolvido → mantido (a validação de existência fica
+//     para CreateSaveZip, que devolve um erro descritivo).
+func resolveSaveTargets(resolved []string) []string {
+	out := make([]string, 0, len(resolved))
+	seen := map[string]bool{}
+	add := func(p string) {
+		if strings.TrimSpace(p) == "" {
+			return
+		}
+		p = filepath.Clean(p)
+		if seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	for _, candidate := range resolved {
+		if info, err := os.Stat(candidate); err == nil {
+			if info.IsDir() {
+				add(candidate)
+			} else {
+				// Arquivo regular: compactamos a pasta que o contém.
+				add(filepath.Dir(candidate))
+			}
+			continue
+		}
+		if parent, ok := wildcardFileParent(candidate); ok {
+			add(parent)
+			continue
+		}
+		add(candidate)
+	}
+	return out
+}
+
+// wildcardFileParent resolve a pasta pai de um padrão de arquivo
+// (ex.: ...\Slot_1\*.sav) quando ela existe e há arquivos que casam.
+func wildcardFileParent(pattern string) (string, bool) {
+	if !strings.ContainsAny(filepath.Base(pattern), "*?") {
+		return "", false
+	}
+	parent := filepath.Dir(pattern)
+	if !isExistingDir(parent) {
+		return "", false
+	}
+	matches, err := filepath.Glob(pattern)
+	if err != nil || len(matches) == 0 {
+		return "", false
+	}
+	return parent, true
 }

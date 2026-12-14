@@ -185,18 +185,25 @@ export function errorMessage(error: unknown): string {
   // "(HTTP 404)" e similares, com ou sem ":" em seguida.
   msg = msg.replace(/\s*\(HTTP\s*\d{3}\)\s*:?/gi, " ");
   // Prefixos técnicos repetidos: "serverclient: NOT_FOUND: sources: ...".
+  // NUNCA remove letras de drive do Windows (C:\ / D:/): o padrão de
+  // código em maiúsculas exige >= 3 caracteres e o de pacote usa apenas
+  // a allowlist de pacotes internos conhecidos.
+  const internalPrefix = /^(serverclient|savesync|downloader|sources|runner|storage|config|database|library|explore|mesh-launcher)\s*:\s*/i;
   for (let i = 0; i < 4; i++) {
     const trimmed = msg.trim();
     const next = trimmed
-      .replace(/^[A-Z][A-Z0-9_]*\s*:\s*/, "")
+      .replace(/^[A-Z][A-Z0-9_]{2,}\s*:\s*/, "")
       .replace(/^HTTP\s*\d{3}\s*:\s*/i, "")
-      .replace(/^[a-z][a-z0-9_]*:\s*/, "");
+      .replace(internalPrefix, "");
     if (next === trimmed) {
       msg = trimmed;
       break;
     }
     msg = next;
   }
+  // Prefixos de pacotes internos remanescentes no meio da mensagem
+  // (ex.: "savesync: enviar save: serverclient: boom").
+  msg = msg.replace(/\b(serverclient|savesync|downloader|sources|runner|storage)\s*:\s*/gi, "");
   msg = msg
     .trim()
     .replace(/\s+/g, " ")

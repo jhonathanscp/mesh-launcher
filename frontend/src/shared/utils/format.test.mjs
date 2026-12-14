@@ -45,6 +45,19 @@ test("errorMessage sanitiza erros técnicos crus para PT-BR amigável", () => {
   }
 });
 
+test("errorMessage preserva letras de drive do Windows", () => {
+  const cases = [
+    String.raw`C:\Users\dino\AppData\Local\Hk_project\Saved\SaveGames\76561198650056427\Slots\Slot_1\Data.sav não é uma pasta`,
+    String.raw`D:\Games\Stray\Save.sav falhou ao compactar`,
+  ];
+  for (const raw of cases) {
+    const got = errorMessage(new Error(raw));
+    const drive = raw.slice(0, 2); // "C:" / "D:"
+    assert.ok(got.includes(drive), `drive ${drive} removida: ${got}`);
+    assert.ok(!/^Users\\/.test(got), `caminho perdeu a drive: ${got}`);
+  }
+});
+
 test("isNotFoundError reconhece 404/NOT_FOUND crus", () => {
   assert.equal(isNotFoundError(new Error("serverclient: NOT_FOUND (HTTP 404): x")), true);
   assert.equal(isNotFoundError("HTTP 404"), true);

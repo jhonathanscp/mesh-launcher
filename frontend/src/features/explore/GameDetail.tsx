@@ -497,6 +497,9 @@ function SaveConfigModal({
 }) {
   const [resolvedDir, setResolvedDir] = useState("");
   const [customPath, setCustomPath] = useState(game.custom_save_path);
+  // Último caminho persistido no SQLite (evita re-salvar sem mudança e
+  // detecta edições ainda não salvas antes de restaurar).
+  const [savedPath, setSavedPath] = useState(game.custom_save_path);
   const [autoSave, setAutoSave] = useState(game.auto_cloud_save);
   const [snapshots, setSnapshots] = useState<GameSnapshotsResponse | null>(null);
   const [snapError, setSnapError] = useState<string | null>(null);
@@ -543,8 +546,12 @@ function SaveConfigModal({
       auto_cloud_save: nextAuto,
     });
     setCustomPath(saved.custom_save_path);
+    setSavedPath(saved.custom_save_path);
     setAutoSave(saved.auto_cloud_save);
     onSaved?.(saved);
+    // Atualiza a PASTA DE SAVE RESOLVIDA imediatamente com o valor
+    // salvo e, em seguida, com a resolução oficial do backend.
+    setResolvedDir(saved.custom_save_path);
     try {
       setResolvedDir(await resolveGameSaveDir(game.steam_app_id));
     } catch {
@@ -555,7 +562,9 @@ function SaveConfigModal({
 
   const handleSavePath = async () => {
     setBusy("save");
+    // Limpa qualquer banner de erro anterior do modal antes de salvar.
     setError(null);
+    setSnapError(null);
     setNotice(null);
     try {
       await persist({});
@@ -610,6 +619,12 @@ function SaveConfigModal({
     setError(null);
     setNotice(null);
     try {
+      // Autosave: caminho digitado no input mas ainda não salvo é
+      // persistido antes da restauração (o backend resolve a pasta
+      // lendo o SQLite).
+      if (customPath.trim() !== "" && customPath !== savedPath) {
+        await persist({});
+      }
       await restoreCloudSave(game.steam_app_id, snapshotID);
       setNotice("Save restaurado da nuvem (backup preventivo guardado localmente).");
       await loadSnapshots();

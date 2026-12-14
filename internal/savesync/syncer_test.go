@@ -3,6 +3,7 @@ package savesync
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -284,5 +285,72 @@ func TestResolveSaveDirPrefersCustomPath(t *testing.T) {
 	}
 	if !strings.Contains(strings.Repeat("x", 1), "x") || bytes.Equal([]byte(got), []byte(custom)) == false {
 		t.Error("sanidade")
+	}
+}
+
+// RestoreSnapshot sem custom_save_path: resolve a pasta pelo catálogo
+// (caminho de ARQUIVO Data.sav, ainda inexistente em máquina limpa) e
+// recria a árvore de diretórios antes de extrair o .zip.
+func TestRestoreSnapshotFromCatalogFilePathRecreatesDir(t *testing.T) {
+	saveDir := filepath.Join(t.TempDir(), "Hk_project", "Saved", "SaveGames",
+		"76561198650056427", "Slots", "Slot_1")
+	dataFile := filepath.Join(saveDir, "Data.sav")
+	// saveDir e Data.sav NÃO existem: máquina limpa antes da 1ª restauração.
+
+	cloudZip := writeZipEntries(t, map[string]string{"Data.sav": "CLOUD-DATA"})
+	cloudBytes, err := os.ReadFile(cloudZip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud := &fakeCloud{
+		snapshots: []serverclient.SaveSnapshot{{ID: "snap-cat", SHA256: "cloudhash"}},
+		zipByID:   map[string][]byte{"snap-cat": cloudBytes},
+	}
+	s, lib, _ := newTestSyncer(t, cloud)
+	saveGame(t, lib, 1332010, "", true, "")
+
+	pathsJSON, err := json.Marshal([]string{dataFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := s.catalog.Upsert(ctx, &repository.CatalogGame{
+		SteamAppID:         1332010,
+		Title:              "Stray",
+		Slug:               "stray",
+		SavePathsWinJSON:   string(pathsJSON),
+		SavePathsLinuxJSON: string(pathsJSON),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.RestoreSnapshot(ctx, 1332010, "snap-cat"); err != nil {
+		t.Fatalf("RestoreSnapshot via catálogo: %v", err)
+	}
+	got, err := os.ReadFile(dataFile)
+	if err != nil {
+		t.Fatalf("Data.sav não restaurado em %q: %v", dataFile, err)
+	}
+	if string(got) != "CLOUD-DATA" {
+		t.Errorf("conteúdo restaurado = %q, want CLOUD-DATA", got)
+	}
+	if info, err := os.Stat(saveDir); err != nil || !info.IsDir() {
+		t.Fatalf("pasta %q não foi recriada como diretório: %v", saveDir, err)
+	}
+}
+
+// Sem custom_save_path e sem catálogo: o erro de caminho desconhecido é
+// reservado para esse caso, nunca para pasta ausente no disco.
+func TestRestoreSnapshotWithoutAnyKnownPathFailsClearly(t *testing.T) {
+	cloud := &fakeCloud{
+		snapshots: []serverclient.SaveSnapshot{{ID: "snap-x", SHA256: "h"}},
+		zipByID:   map[string][]byte{"snap-x": []byte("PK-not-read")},
+	}
+	s, lib, _ := newTestSyncer(t, cloud)
+	saveGame(t, lib, 1332010, "", true, "")
+
+	err := s.RestoreSnapshot(context.Background(), 1332010, "snap-x")
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "nenhum caminho de save conhecido") {
+		t.Fatalf("err = %v, want 'nenhum caminho de save conhecido'", err)
 	}
 }

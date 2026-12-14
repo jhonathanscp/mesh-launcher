@@ -203,9 +203,30 @@ func resolveSaveTargets(resolved []string) []string {
 			add(parent)
 			continue
 		}
+		if looksLikeSaveFile(candidate) {
+			// Máquina limpa / jogo nunca aberto: o arquivo ainda não
+			// existe, mas o manifesto aponta para ele (Data.sav) — a
+			// pasta pai é o alvo da restauração.
+			add(filepath.Dir(candidate))
+			continue
+		}
 		add(candidate)
 	}
 	return out
+}
+
+// saveFileExt casa extensões de arquivo de save no último segmento
+// (Data.sav, save.dat, settings.json...). Exige ao menos uma letra, para
+// não confundir pastas versionadas ("Game v1.2") com arquivos.
+var saveFileExt = regexp.MustCompile(`\.[A-Za-z][A-Za-z0-9]{0,4}$`)
+
+// looksLikeSaveFile reports whether p ends in a file-like segment.
+func looksLikeSaveFile(p string) bool {
+	base := filepath.Base(p)
+	if base == "" || base == "." || base == ".." {
+		return false
+	}
+	return saveFileExt.MatchString(base)
 }
 
 // wildcardFileParent resolve a pasta pai de um padrão de arquivo

@@ -16,6 +16,7 @@ import {
   type SyncStatus,
 } from "../../shared/wails";
 import { PrimaryButton, SecondaryButton, Switch, TextField } from "../../shared/components/controls";
+import { ConfirmModal } from "../../shared/components/ConfirmModal";
 import { errorMessage, formatDateTime } from "../../shared/utils/format";
 
 const numberPtBR = new Intl.NumberFormat("pt-BR");
@@ -73,6 +74,8 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
   const [syncing, setSyncing] = useState<Record<string, boolean>>({});
   const [syncingAll, setSyncingAll] = useState(false);
   const [togglingSlug, setTogglingSlug] = useState<string | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<Source | null>(null);
+  const [removing, setRemoving] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -245,19 +248,17 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
     }
   };
 
-  const handleRemove = async (source: Source) => {
-    if (
-      !window.confirm(
-        `Remover a fonte "${source.name}"? Os itens indexados dela serão apagados do catálogo local.`,
-      )
-    ) {
-      return;
-    }
+  const handleRemoveConfirmed = async () => {
+    if (!removeTarget) return;
+    setRemoving(true);
     try {
-      await removeSource(source.id);
+      await removeSource(removeTarget.id);
+      setRemoveTarget(null);
       await load();
     } catch (err) {
       setError(errorMessage(err));
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -454,7 +455,7 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
                   </SecondaryButton>
                   <SecondaryButton
                     className="px-gutter-md py-1.5 hover:border-error/50 hover:bg-error/15 hover:text-error"
-                    onClick={() => void handleRemove(source)}
+                    onClick={() => setRemoveTarget(source)}
                   >
                     <Trash2 size={14} /> Remover
                   </SecondaryButton>
@@ -473,6 +474,18 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
           ))
         )}
       </section>
+
+      {removeTarget && (
+        <ConfirmModal
+          title={`Remover a fonte "${removeTarget.name}"?`}
+          description="Os itens indexados dela serão apagados do catálogo local. Esta ação não pode ser desfeita."
+          confirmLabel="Remover fonte"
+          destructive
+          busy={removing}
+          onConfirm={() => void handleRemoveConfirmed()}
+          onClose={() => setRemoveTarget(null)}
+        />
+      )}
     </div>
   );
 }

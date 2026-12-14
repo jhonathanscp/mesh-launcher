@@ -25,9 +25,26 @@ import {
   errorMessage,
   formatDate,
   parseStringArray,
+  resetMainScroll,
 } from "../../shared/utils/format";
 
 const GENRES = ["Todos", "RPG", "Ação", "Aventura", "Indie", "Estratégia", "Simulação", "Esportes"] as const;
+
+/** Janela de páginas numeradas (1 … atual±1 … última) para a paginação. */
+function pageWindow(current: number, total: number): Array<number | "…"> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages = [...new Set([1, total, current - 1, current, current + 1])]
+    .filter((p) => p >= 1 && p <= total)
+    .sort((a, b) => a - b);
+  const out: Array<number | "…"> = [];
+  for (let i = 0; i < pages.length; i++) {
+    if (i > 0 && pages[i] - pages[i - 1] > 1) out.push("…");
+    out.push(pages[i]);
+  }
+  return out;
+}
 const PAGE_SIZE = 24;
 const numberPtBR = new Intl.NumberFormat("pt-BR");
 
@@ -107,6 +124,12 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
   useEffect(() => {
     setPageIndex(0);
   }, [debouncedQuery, genre, onlyWithSources]);
+
+  // Abrir/fechar detalhes ou trocar de página sempre volta ao topo do
+  // container único de scroll.
+  useEffect(() => {
+    resetMainScroll();
+  }, [selected, pageIndex]);
 
   useEffect(() => {
     let cancelled = false;
@@ -509,12 +532,36 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
 
           <div className="flex flex-wrap items-center justify-between gap-gutter-md">
             <p className="font-mono text-mono-md text-on-surface-variant tabular-nums">
-              Página {pageIndex + 1} de {totalPages} • {numberPtBR.format(total)} jogos
+              Mostrando {total === 0 ? 0 : pageIndex * PAGE_SIZE + 1}–
+              {Math.min(total, (pageIndex + 1) * PAGE_SIZE)} de {numberPtBR.format(total)} jogos • Página{" "}
+              {pageIndex + 1} de {totalPages}
             </p>
-            <div className="flex gap-gutter-sm">
+            <div className="flex flex-wrap items-center gap-gutter-sm" role="navigation" aria-label="Paginação do catálogo">
               <SecondaryButton disabled={pageIndex <= 0 || loading} onClick={() => setPageIndex((p) => Math.max(0, p - 1))}>
                 <ChevronLeft size={16} /> Anterior
               </SecondaryButton>
+              {pageWindow(pageIndex + 1, totalPages).map((page, i) =>
+                page === "…" ? (
+                  <span key={`gap-${i}`} className="px-1 text-on-surface-variant" aria-hidden="true">
+                    …
+                  </span>
+                ) : (
+                  <button
+                    key={page}
+                    type="button"
+                    aria-current={page === pageIndex + 1 ? "page" : undefined}
+                    disabled={loading}
+                    onClick={() => setPageIndex(page - 1)}
+                    className={
+                      page === pageIndex + 1
+                        ? "inline-flex h-9 min-w-9 items-center justify-center rounded-control border border-primary-glow/50 bg-primary px-2 font-mono text-mono-md font-bold text-on-primary tabular-nums"
+                        : "inline-flex h-9 min-w-9 items-center justify-center rounded-control border border-mesh-border bg-surface-variant px-2 font-mono text-mono-md text-on-surface-variant tabular-nums transition-colors hover:border-primary-glow hover:text-on-surface"
+                    }
+                  >
+                    {page}
+                  </button>
+                ),
+              )}
               <SecondaryButton
                 disabled={pageIndex + 1 >= totalPages || loading}
                 onClick={() => setPageIndex((p) => p + 1)}

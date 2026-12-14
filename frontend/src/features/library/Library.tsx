@@ -33,6 +33,7 @@ import {
   type SaveConflict,
 } from "../../shared/wails";
 import { Modal } from "../../shared/components/Modal";
+import { ConfirmModal } from "../../shared/components/ConfirmModal";
 import {
   DangerButton,
   PrimaryButton,
@@ -69,6 +70,8 @@ export function Library() {
   const [runningAppID, setRunningAppID] = useState(0);
   const [launchBusy, setLaunchBusy] = useState(false);
   const [conflict, setConflict] = useState<{ game: LibraryGame; check: SaveConflict } | null>(null);
+  const [removeGameTarget, setRemoveGameTarget] = useState<LibraryGame | null>(null);
+  const [removingGame, setRemovingGame] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -181,15 +184,18 @@ export function Library() {
     }
   };
 
-  const handleRemove = async (game: LibraryGame) => {
-    if (!window.confirm(`Remover "${game.title}" da biblioteca local? Os arquivos do jogo não serão apagados.`)) {
-      return;
-    }
+  const handleRemoveConfirmed = async () => {
+    if (!removeGameTarget) return;
+    setRemovingGame(true);
+    setNotice(null);
     try {
-      await removeLibraryGame(game.steam_app_id);
+      await removeLibraryGame(removeGameTarget.steam_app_id);
+      setRemoveGameTarget(null);
       await load();
     } catch (err) {
       setNotice(errorMessage(err));
+    } finally {
+      setRemovingGame(false);
     }
   };
 
@@ -297,7 +303,7 @@ export function Library() {
                     <SecondaryButton onClick={() => setSavesGame(game)}>
                       <CloudUpload size={16} /> Cloud Saves
                     </SecondaryButton>
-                    <DangerButton aria-label={`Remover ${game.title}`} title="Remover da biblioteca" onClick={() => void handleRemove(game)}>
+                    <DangerButton aria-label={`Remover ${game.title}`} title="Remover da biblioteca" onClick={() => setRemoveGameTarget(game)}>
                       <Trash2 size={16} />
                     </DangerButton>
                   </div>
@@ -318,6 +324,18 @@ export function Library() {
         />
       )}
       {savesGame && <CloudSavesModal game={savesGame} onClose={() => setSavesGame(null)} />}
+
+      {removeGameTarget && (
+        <ConfirmModal
+          title={`Remover "${removeGameTarget.title}" da biblioteca?`}
+          description="Apenas o vínculo local será removido — os arquivos do jogo não serão apagados."
+          confirmLabel="Remover da biblioteca"
+          destructive
+          busy={removingGame}
+          onConfirm={() => void handleRemoveConfirmed()}
+          onClose={() => setRemoveGameTarget(null)}
+        />
+      )}
 
       {conflict && (
         <Modal
@@ -609,6 +627,8 @@ function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [resolvedDir, setResolvedDir] = useState<string>("");
+  const [pendingDeleteID, setPendingDeleteID] = useState<string | null>(null);
+  const [deletingSnapshot, setDeletingSnapshot] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -670,14 +690,18 @@ function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => 
     }
   };
 
-  const handleDelete = async (snapshotID: string) => {
-    if (!window.confirm("Excluir esta versão do Cloud Save? Esta ação não pode ser desfeita.")) return;
+  const handleDeleteConfirmed = async () => {
+    if (!pendingDeleteID) return;
+    setDeletingSnapshot(true);
     setNotice(null);
     try {
-      await deleteGameCloudSave(game.steam_app_id, snapshotID);
+      await deleteGameCloudSave(game.steam_app_id, pendingDeleteID);
+      setPendingDeleteID(null);
       await load();
     } catch (err) {
       setNotice(errorMessage(err));
+    } finally {
+      setDeletingSnapshot(false);
     }
   };
 
@@ -759,7 +783,7 @@ function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => 
                         <SecondaryButton className="px-gutter-md py-1.5" onClick={() => void handleRestore(snapshot.id)}>
                           <RefreshCw size={14} /> Restaurar Versão
                         </SecondaryButton>
-                        <DangerButton className="px-gutter-md py-1.5" onClick={() => void handleDelete(snapshot.id)}>
+                        <DangerButton className="px-gutter-md py-1.5" onClick={() => setPendingDeleteID(snapshot.id)}>
                           <Trash2 size={14} /> Excluir
                         </DangerButton>
                       </div>
@@ -771,6 +795,17 @@ function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => 
           </div>
         )}
       </div>
+      {pendingDeleteID && (
+        <ConfirmModal
+          title="Excluir esta versão do Cloud Save?"
+          description="Esta ação não pode ser desfeita."
+          confirmLabel="Excluir versão"
+          destructive
+          busy={deletingSnapshot}
+          onConfirm={() => void handleDeleteConfirmed()}
+          onClose={() => setPendingDeleteID(null)}
+        />
+      )}
     </Modal>
   );
 }

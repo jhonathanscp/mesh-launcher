@@ -27,6 +27,7 @@ import {
   type SyncStatus,
   type User,
 } from "./shared/wails";
+import { resetMainScroll } from "./shared/utils/format";
 
 const VIEW_STORAGE_KEY = "mesh:view";
 const VALID_VIEWS: readonly ViewName[] = ["explore", "library", "downloads", "sources", "settings"];
@@ -145,8 +146,11 @@ export default function App() {
     };
   }, [refreshSyncStatus]);
 
-  // Persistência da rota (localStorage + binding para o tray-first do Go).
+  // Persistência da rota (localStorage + binding para o tray-first do Go)
+  // e reset do scroll: trocar de aba sempre abre a nova tela no topo, no
+  // container único de scroll (<main id="app-scroll">).
   useEffect(() => {
+    resetMainScroll();
     try {
       window.localStorage.setItem(VIEW_STORAGE_KEY, view);
     } catch {
@@ -212,7 +216,7 @@ export default function App() {
   );
 
   return (
-    <div className="flex h-full flex-col bg-canvas text-on-background">
+    <div className="flex h-screen flex-col overflow-hidden bg-canvas text-on-background">
       <TitleBar health={health} healthError={healthError} downloadSpeedBPS={downloadSpeed} />
       {sessionState === "checking" ? (
         <div className="flex min-h-0 flex-1 items-center justify-center">
@@ -231,7 +235,7 @@ export default function App() {
             syncStatus={syncStatus}
             catalogSyncing={catalogSyncing}
           />
-          <main className="min-w-0 flex-1 overflow-y-auto bg-canvas p-gutter-2xl">
+          <main id="app-scroll" className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-canvas p-gutter-2xl">
             {view === "explore" && (
               <Explore refreshTick={exploreRefreshTick} onGoToSources={() => setView("sources")} />
             )}

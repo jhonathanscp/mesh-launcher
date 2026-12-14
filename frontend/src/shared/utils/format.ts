@@ -124,6 +124,16 @@ export function firstMagnet(urisJson: string): string | null {
   return found ?? null;
 }
 
+/**
+ * Reseta o scroll do container único da área de conteúdo (<main id="app-scroll">)
+ * e da janela — chamado ao trocar de aba, abrir/fechar detalhes e paginar,
+ * para a nova tela nunca abrir "presa" na posição de rolagem anterior.
+ */
+export function resetMainScroll(): void {
+  document.getElementById("app-scroll")?.scrollTo({ top: 0, left: 0, behavior: "instant" as ScrollBehavior });
+  window.scrollTo(0, 0);
+}
+
 /** Erros do backend podem vir como string ou Error — normaliza para string. */
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;

@@ -139,3 +139,86 @@ func TestDisabledSourceHidesOptionsButKeepsItems(t *testing.T) {
 		t.Fatalf("detalhe após reativar = %+v err=%v, want 1 opção de volta", detail, err)
 	}
 }
+
+func linkSourceItem(t *testing.T, ctx context.Context, sources *repository.SourcesRepository, sourceID, normalized string, appID int64) {
+	t.Helper()
+	if err := sources.UpsertItems(ctx, sourceID, []repository.SourceItem{
+		{RawTitle: normalized + " [FitGirl Repack]", NormalizedTitle: normalized, URIsJSON: `["magnet:?xt=urn:btih:aaa"]`},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sources.SetAppIDByNormalizedTitle(ctx, normalized, appID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestListExploreOrderingPopularActiveCoverAndPagination(t *testing.T) {
+	db, ctx := openDB(t)
+	defer db.Close()
+	sources := repository.NewSources(db)
+	catalog := repository.NewCatalog(db)
+
+	seedExplore(t, ctx, catalog, []repository.CatalogGame{
+		{SteamAppID: 100, Title: "Zeta WithSources", Slug: "zeta", NormalizedName: "zeta withsources", CoverURL: "c100", GenresJSON: `[]`, PopularityScore: 100},
+		{SteamAppID: 200, Title: "Aardvark Popular", Slug: "aardvark", NormalizedName: "aardvark popular", CoverURL: "c200", GenresJSON: `[]`, PopularityScore: 100},
+		{SteamAppID: 300, Title: "Middle Generic", Slug: "middle", NormalizedName: "middle generic", CoverURL: "", GenresJSON: `[]`, PopularityScore: 0},
+	})
+	src := &repository.Source{Name: "Fonte", URL: "https://example.invalid/f.json", Enabled: true}
+	if err := sources.Create(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	linkSourceItem(t, ctx, sources, src.ID, "zeta withsources", 100)
+
+	page1, err := catalog.ListExplore(ctx, repository.ExploreQuery{Limit: 2, Offset: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Empate de popularidade: fontes ativas vêm primeiro (Zeta antes
+	// de Aardvark, contra a ordem alfabética); score 0 fica por último.
+	if page1.Total != 3 || len(page1.Items) != 2 || page1.Items[0].SteamAppID != 100 || page1.Items[1].SteamAppID != 200 {
+		t.Fatalf("página 1 = %+v total=%d, want [100 200] de 3", page1.Items, page1.Total)
+	}
+	page2, err := catalog.ListExplore(ctx, repository.ExploreQuery{Limit: 2, Offset: 2})
+	if err != nil || len(page2.Items) != 1 || page2.Items[0].SteamAppID != 300 {
+		t.Fatalf("página 2 = %+v err=%v, want [300]", page2.Items, err)
+	}
+}
+
+func TestListExploreSearchRankingExactPrefixPopularity(t *testing.T) {
+	db, ctx := openDB(t)
+	defer db.Close()
+	sources := repository.NewSources(db)
+	catalog := repository.NewCatalog(db)
+
+	seedExplore(t, ctx, catalog, []repository.CatalogGame{
+		{SteamAppID: 10, Title: "Resident Evil", Slug: "resident-evil", NormalizedName: "resident evil", CoverURL: "c10", GenresJSON: `[]`, PopularityScore: 10},
+		{SteamAppID: 11, Title: "Resident Evil 2", Slug: "resident-evil-2", NormalizedName: "resident evil 2", CoverURL: "c11", GenresJSON: `[]`, PopularityScore: 5},
+		{SteamAppID: 12, Title: "Resident Evil: Operation Raccoon City", Slug: "re-orc", NormalizedName: "resident evil operation raccoon city", CoverURL: "c12", GenresJSON: `[]`, PopularityScore: 9999},
+		{SteamAppID: 13, Title: "Evil Resident Clone", Slug: "evil-resident-clone", NormalizedName: "evil resident clone", CoverURL: "c13", GenresJSON: `[]`, PopularityScore: 9999},
+	})
+
+	found, err := catalog.ListExplore(ctx, repository.ExploreQuery{Query: "resident evil", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int64{10, 12, 11, 13} // exato > prefixo (pop desc) > FTS
+	if found.Total != 4 || len(found.Items) != len(want) {
+		t.Fatalf("busca = %+v total=%d, want %v", found.Items, found.Total, want)
+	}
+	for i, id := range want {
+		if found.Items[i].SteamAppID != id {
+			t.Fatalf("posição %d = %d, want %d (todos: %+v)", i, found.Items[i].SteamAppID, id, found.Items)
+		}
+	}
+
+	// O filtro "somente com fontes ativas" continua valendo na busca.
+	src := &repository.Source{Name: "Fonte", URL: "https://example.invalid/f2.json", Enabled: true}
+	if err := sources.Create(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	linkSourceItem(t, ctx, sources, src.ID, "resident evil", 10)
+	only, err := catalog.ListExplore(ctx, repository.ExploreQuery{Query: "resident evil", OnlyWithSources: true, Limit: 10})
+	if err != nil || only.Total != 1 || only.Items[0].SteamAppID != 10 {
+		t.Fatalf("busca somente-com-fontes = %+v err=%v, want [10]", only.Items, err)
+	}
+}

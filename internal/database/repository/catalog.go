@@ -362,17 +362,37 @@ func (r *CatalogRepository) ListExplore(ctx context.Context, q ExploreQuery) (Ex
 		return ExplorePage{}, fmt.Errorf("repository: contar explorar: %w", err)
 	}
 
+	// Ordenação:
+	// - sem busca: popularidade real primeiro, depois fontes ativas e
+	//   capa válida (nunca alfabético puro com score zerado empatado);
+	// - com busca: faixa exato (normalized_name = termo) > faixa prefixo
+	//   (normalized_name LIKE termo%) > frase/FTS; dentro de cada faixa,
+	//   popularidade DESC, fontes ativas DESC, BM25 ASC, nome ASC.
+	orderSQL := `ORDER BY g.popularity_score DESC, active_sources_count DESC,
+		CASE WHEN g.cover_url <> '' THEN 1 ELSE 0 END DESC, g.title COLLATE NOCASE ASC`
+	var orderArgs []any
+	if strings.TrimSpace(q.Query) != "" && joinFTS != "" {
+		norm := normalizeKey(q.Query)
+		orderSQL = `ORDER BY
+			CASE WHEN g.normalized_name = ? THEN 0
+			     WHEN g.normalized_name LIKE ? THEN 1
+			     ELSE 2 END,
+			g.popularity_score DESC, active_sources_count DESC,
+			bm25(catalog_cache_fts) ASC, g.title COLLATE NOCASE ASC`
+		orderArgs = []any{norm, norm + "%"}
+	}
+
 	listSQL := `
 		SELECT g.steam_app_id, g.title, g.normalized_name, g.cover_url, g.header_url, g.banner_url,
 			g.genres_json, g.popularity_score, g.release_year, g.save_paths_win_json, g.save_paths_linux_json, g.updated_at,
 			(SELECT COUNT(DISTINCT si.source_id) FROM source_items si JOIN sources s ON s.id = si.source_id
-				WHERE si.steam_app_id = g.steam_app_id AND s.enabled = 1),
+				WHERE si.steam_app_id = g.steam_app_id AND s.enabled = 1) AS active_sources_count,
 			(SELECT COUNT(*) FROM source_items si JOIN sources s ON s.id = si.source_id
-				WHERE si.steam_app_id = g.steam_app_id AND s.enabled = 1)
-		FROM catalog_cache g ` + joinFTS + ` WHERE ` + whereSQL + `
-		ORDER BY g.popularity_score DESC, g.title COLLATE NOCASE ASC
+				WHERE si.steam_app_id = g.steam_app_id AND s.enabled = 1) AS active_options_count
+		FROM catalog_cache g ` + joinFTS + ` WHERE ` + whereSQL + ` ` + orderSQL + `
 		LIMIT ? OFFSET ?`
-	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
+	listArgs := append(append([]any{}, args...), orderArgs...)
+	listArgs = append(listArgs, q.Limit, q.Offset)
 	rows, err := r.db.QueryContext(ctx, listSQL, listArgs...)
 	if err != nil {
 		return ExplorePage{}, fmt.Errorf("repository: listar explorar: %w", err)

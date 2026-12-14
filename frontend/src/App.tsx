@@ -235,9 +235,13 @@ export default function App() {
             syncStatus={syncStatus}
             catalogSyncing={catalogSyncing}
           />
-          <main id="app-scroll" className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-canvas p-gutter-2xl">
+          <main id="app-scroll" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-canvas p-gutter-2xl">
             {view === "explore" && (
-              <Explore refreshTick={exploreRefreshTick} onGoToSources={() => setView("sources")} />
+              <Explore
+                refreshTick={exploreRefreshTick}
+                onGoToSources={() => setView("sources")}
+                onGoToLibrary={() => setView("library")}
+              />
             )}
             {view === "library" && <Library />}
             {view === "downloads" && <Downloads />}

@@ -345,6 +345,7 @@ interface WailsAppBindings {
     offset: number,
   ): Promise<SearchGamesResponse>;
   ListLibraryGames(): Promise<LibraryGame[]>;
+  AddGameToLibrary(appID: number): Promise<LibraryGame>;
   SaveLibraryGame(req: SaveLibraryGameRequest): Promise<LibraryGame>;
   RemoveLibraryGame(appID: number): Promise<void>;
   SelectExecutableFile(): Promise<string>;
@@ -618,6 +619,10 @@ export async function searchServerCatalog(
 
 export async function listLibraryGames(): Promise<LibraryGame[]> {
   return getBindings().ListLibraryGames();
+}
+
+export async function addGameToLibrary(appID: number): Promise<LibraryGame> {
+  return getBindings().AddGameToLibrary(appID);
 }
 
 export async function saveLibraryGame(req: SaveLibraryGameRequest): Promise<LibraryGame> {

@@ -8,6 +8,8 @@ import {config} from '../models';
 import {sources} from '../models';
 import {downloader} from '../models';
 
+export function AddGameToLibrary(arg1:number):Promise<repository.LibraryGame>;
+
 export function AddSource(arg1:string,arg2:string):Promise<repository.Source>;
 
 export function BackupSaveNow(arg1:number):Promise<void>;

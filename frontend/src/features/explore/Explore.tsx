@@ -1,31 +1,52 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   BookmarkPlus,
+  Check,
   ChevronLeft,
   ChevronRight,
   Cloud,
+  CloudUpload,
   Download,
+  FolderOpen,
   HardDrive,
   Network,
+  RefreshCw,
   Search,
+  Trash2,
 } from "lucide-react";
 import {
+  addGameToLibrary,
+  backupSaveNow,
   getCatalogGameDetails,
   getExploreGames,
+  listGameCloudSaves,
+  listLibraryGames,
   listSources,
+  removeLibraryGame,
+  resolveGameSaveDir,
+  restoreCloudSave,
+  saveLibraryGame,
+  selectDirectory,
   startDownload,
   type CatalogGame,
   type ExploreGame,
+  type GameSnapshotsResponse,
+  type LibraryGame,
   type SourceItem,
 } from "../../shared/wails";
-import { PrimaryButton, SecondaryButton, Switch } from "../../shared/components/controls";
+import { PrimaryButton, SecondaryButton, Switch, TextField } from "../../shared/components/controls";
+import { Modal } from "../../shared/components/Modal";
+import { ConfirmModal } from "../../shared/components/ConfirmModal";
 import {
   classifyURI,
   errorMessage,
+  formatBytes,
   formatDate,
+  formatDateTime,
   parseStringArray,
   resetMainScroll,
+  shortHash,
 } from "../../shared/utils/format";
 
 const GENRES = ["Todos", "RPG", "Ação", "Aventura", "Indie", "Estratégia", "Simulação", "Esportes"] as const;
@@ -65,13 +86,14 @@ interface ExploreProps {
   /** Incrementa a cada catalog/sources sync-finished: recarrega na hora. */
   refreshTick?: number;
   onGoToSources?: () => void;
+  onGoToLibrary?: () => void;
 }
 
 /**
  * Explorar unificado Catalog-First: 100% catalog_cache local (popularidade
  * DESC, paginação real), com badge de fontes apenas quando há fonte ativa.
  */
-export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
+export function Explore({ refreshTick = 0, onGoToSources, onGoToLibrary }: ExploreProps) {
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [genre, setGenre] = useState<string>("Todos");
@@ -88,6 +110,12 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
   const [sourceNames, setSourceNames] = useState<Map<string, string>>(new Map());
   const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+  const [inLibrary, setInLibrary] = useState<boolean | null>(null);
+  const [libraryGame, setLibraryGame] = useState<LibraryGame | null>(null);
+  const [libraryBusy, setLibraryBusy] = useState(false);
+  const [libraryNotice, setLibraryNotice] = useState<string | null>(null);
+  const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
+  const [showSaveConfig, setShowSaveConfig] = useState(false);
 
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -163,6 +191,18 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
     setDetailCatalog(null);
     setDetailOptions(null);
     setDownloadFeedback(null);
+    setInLibrary(null);
+    setLibraryGame(null);
+    setLibraryNotice(null);
+    setShowRemoveConfirm(false);
+    setShowSaveConfig(false);
+    listLibraryGames()
+      .then((list) => {
+        const found = list.find((g) => g.steam_app_id === game.steam_app_id) ?? null;
+        setLibraryGame(found);
+        setInLibrary(Boolean(found));
+      })
+      .catch(() => setInLibrary(false));
     getCatalogGameDetails(game.steam_app_id)
       .then((detail) => {
         setDetailCatalog(detail.catalog ?? null);
@@ -171,6 +211,68 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
       .catch(() => {
         setDetailOptions([]);
       });
+  };
+
+  const handleAddToLibrary = async () => {
+    if (!selected) return;
+    setLibraryBusy(true);
+    setLibraryNotice(null);
+    try {
+      const game = await addGameToLibrary(selected.steam_app_id);
+      setLibraryGame(game);
+      setInLibrary(true);
+      setLibraryNotice(`"${selected.name}" adicionado à Biblioteca.`);
+    } catch (err) {
+      setLibraryNotice(errorMessage(err));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  const handleRemoveFromLibrary = async () => {
+    if (!selected) return;
+    setLibraryBusy(true);
+    setLibraryNotice(null);
+    try {
+      await removeLibraryGame(selected.steam_app_id);
+      setLibraryGame(null);
+      setInLibrary(false);
+      setShowRemoveConfirm(false);
+      setLibraryNotice(`"${selected.name}" removido da Biblioteca.`);
+    } catch (err) {
+      setLibraryNotice(errorMessage(err));
+    } finally {
+      setLibraryBusy(false);
+    }
+  };
+
+  // Configurar Save: sem vínculo local, adiciona à Biblioteca antes de
+  // abrir o modal — nunca falha por registro inexistente.
+  const handleOpenSaveConfig = async () => {
+    if (!selected) return;
+    setLibraryNotice(null);
+    setLibraryBusy(true);
+    try {
+      let game = libraryGame;
+      if (!game) {
+        try {
+          const list = await listLibraryGames();
+          game = list.find((g) => g.steam_app_id === selected.steam_app_id) ?? null;
+        } catch {
+          game = null;
+        }
+      }
+      if (!game) {
+        game = await addGameToLibrary(selected.steam_app_id);
+        setLibraryGame(game);
+        setInLibrary(true);
+      }
+      setShowSaveConfig(true);
+    } catch (err) {
+      setLibraryNotice(errorMessage(err));
+    } finally {
+      setLibraryBusy(false);
+    }
   };
 
   const downloadOption = async (item: SourceItem, uri: string) => {
@@ -199,14 +301,19 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
     const genres = selected.genres.length > 0 ? selected.genres : parseStringArray(catalog?.genres_json);
     const options = detailOptions ?? [];
     return (
-      <div className="flex flex-col gap-gutter-2xl">
-        <button
-          type="button"
-          onClick={() => setSelected(null)}
-          className="inline-flex items-center gap-gutter-sm self-start text-label-lg font-semibold text-on-surface-variant transition-colors hover:text-on-surface"
-        >
-          <ArrowLeft size={18} /> Explorar
-        </button>
+      <div className="flex min-w-0 flex-col gap-gutter-2xl">
+        <div className="sticky top-0 z-20 flex min-w-0 items-center gap-gutter-md bg-canvas/85 px-2 py-2 backdrop-blur-md">
+          <button
+            type="button"
+            onClick={() => setSelected(null)}
+            className="inline-flex shrink-0 items-center gap-gutter-sm text-label-lg font-semibold text-on-surface-variant transition-colors hover:text-on-surface"
+          >
+            <ArrowLeft size={18} /> Voltar para Explorar
+          </button>
+          <span className="min-w-0 truncate text-title-md font-semibold text-on-surface" title={selected.name}>
+            {selected.name}
+          </span>
+        </div>
 
         <section className="relative h-64 w-full overflow-hidden rounded-md border border-mesh-border bg-surface-variant">
           {banner ? (
@@ -214,20 +321,20 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
           ) : (
             <CoverImage title={selected.name} />
           )}
-          <div className="absolute inset-0 bg-gradient-to-r from-background via-background/80 to-transparent" />
-          <div className="absolute inset-0 bg-gradient-to-t from-background/90 via-transparent to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0d0b14] via-[#0d0b14]/85 to-[#0d0b14]/35" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0d0b14]/95 via-[#0d0b14]/70 to-transparent" />
           <div className="absolute inset-y-0 left-0 flex max-w-2xl flex-col justify-end p-section">
             <div className="mb-gutter-sm flex flex-wrap gap-gutter-sm">
               {genres.map((item) => (
                 <span
                   key={item}
-                  className="rounded-sm border border-mesh-border bg-surface-variant/80 px-2.5 py-0.5 text-label-sm text-on-surface-variant backdrop-blur-md"
+                  className="rounded-sm border border-mesh-border bg-[#0d0b14]/70 px-2.5 py-0.5 text-label-sm text-on-surface backdrop-blur-md"
                 >
                   {item}
                 </span>
               ))}
               {selected.active_sources > 0 && (
-                <span className="rounded-sm border border-primary-glow/50 bg-primary/30 px-2.5 py-0.5 font-mono text-mono-sm text-secondary-soft tabular-nums">
+                <span className="rounded-sm border border-primary-glow/50 bg-[#0d0b14]/70 px-2.5 py-0.5 font-mono text-mono-sm text-secondary-soft tabular-nums backdrop-blur-md">
                   {options.length} {options.length === 1 ? "opção" : "opções"} em {selected.active_sources}{" "}
                   {selected.active_sources === 1 ? "fonte ativa" : "fontes ativas"}
                 </span>
@@ -235,18 +342,34 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
             </div>
             <h1 className="text-display-lg font-bold text-on-background">{selected.name}</h1>
             {catalog?.description && (
-              <p className="mt-gutter-sm line-clamp-3 max-w-prose text-body-md text-on-surface-variant">
+              <p className="mt-gutter-sm line-clamp-3 max-w-prose text-body-md text-on-surface/85">
                 {catalog.description}
               </p>
             )}
             <div className="mt-gutter-md flex flex-wrap gap-gutter-md">
-              <PrimaryButton onClick={() => document.getElementById("opcoes-download")?.scrollIntoView({ behavior: "smooth" })}>
-                <Download size={17} /> Ver Opções de Download
-              </PrimaryButton>
-              <SecondaryButton>
-                <BookmarkPlus size={17} /> Adicionar à Biblioteca
-              </SecondaryButton>
-              <SecondaryButton>
+              {inLibrary ? (
+                <>
+                  <PrimaryButton disabled={!onGoToLibrary} onClick={() => onGoToLibrary?.()}>
+                    <Check size={17} /> Na Biblioteca ✓
+                  </PrimaryButton>
+                  <SecondaryButton
+                    aria-label={`Remover ${selected.name} da biblioteca`}
+                    title="Remover da biblioteca"
+                    disabled={libraryBusy}
+                    onClick={() => setShowRemoveConfirm(true)}
+                  >
+                    <Trash2 size={16} />
+                  </SecondaryButton>
+                </>
+              ) : (
+                <PrimaryButton
+                  disabled={libraryBusy || inLibrary === null}
+                  onClick={() => void handleAddToLibrary()}
+                >
+                  <BookmarkPlus size={17} /> {libraryBusy ? "Adicionando…" : "Adicionar à Biblioteca"}
+                </PrimaryButton>
+              )}
+              <SecondaryButton disabled={libraryBusy} onClick={() => void handleOpenSaveConfig()}>
                 <Cloud size={17} /> Configurar Save
               </SecondaryButton>
             </div>
@@ -259,8 +382,37 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
           </p>
         )}
 
-        <div className="grid gap-gutter-2xl lg:grid-cols-[280px_1fr]">
-          <aside className="flex flex-col gap-gutter-lg">
+        {libraryNotice && (
+          <p className="rounded-control border border-success/40 bg-success/10 px-gutter-lg py-gutter-md text-body-md text-success">
+            {libraryNotice}
+          </p>
+        )}
+
+        {showRemoveConfirm && (
+          <ConfirmModal
+            title={`Remover "${selected.name}" da biblioteca?`}
+            description="Apenas o vínculo local será removido — os arquivos do jogo e os saves na nuvem não serão apagados."
+            confirmLabel="Remover da biblioteca"
+            destructive
+            busy={libraryBusy}
+            onConfirm={() => void handleRemoveFromLibrary()}
+            onClose={() => setShowRemoveConfirm(false)}
+          />
+        )}
+
+        {showSaveConfig && libraryGame && (
+          <SaveConfigModal
+            game={libraryGame}
+            onClose={() => setShowSaveConfig(false)}
+            onSaved={(game) => {
+              setLibraryGame(game);
+              setInLibrary(true);
+            }}
+          />
+        )}
+
+        <div className="grid min-w-0 gap-gutter-2xl lg:grid-cols-[280px_minmax(0,1fr)]">
+          <aside className="flex min-w-0 flex-col gap-gutter-lg">
             <div className="rounded-md border border-mesh-border bg-surface p-gutter-lg">
               <h2 className="text-label-sm font-semibold tracking-wider text-text-muted uppercase">Metadados</h2>
               <dl className="mt-gutter-md flex flex-col gap-gutter-md text-body-md">
@@ -290,8 +442,13 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
               {savePaths.length > 0 ? (
                 <ul className="mt-gutter-md flex flex-col gap-gutter-sm">
                   {savePaths.map((path) => (
-                    <li key={path} className="font-mono text-mono-sm break-all text-on-surface-variant">
-                      {path}
+                    <li
+                      key={path}
+                      className="min-w-0 rounded-sm border border-mesh-border bg-surface-variant/60 px-2 py-1"
+                    >
+                      <span className="block truncate font-mono text-xs text-on-surface-variant" title={path}>
+                        {path}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -314,7 +471,7 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
             )}
           </aside>
 
-          <section id="opcoes-download" className="flex flex-col gap-gutter-md">
+          <section id="opcoes-download" className="flex min-w-0 flex-col gap-gutter-md">
             <h2 className="text-headline-md font-bold text-on-surface">
               Opções Disponíveis{" "}
               <span className="text-body-md font-normal text-on-surface-variant">(Fontes Ativas)</span>
@@ -340,7 +497,7 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
                 return (
                   <article
                     key={item.id}
-                    className="flex flex-wrap items-center justify-between gap-gutter-lg rounded-md border border-mesh-border bg-surface p-gutter-lg"
+                    className="flex min-w-0 flex-wrap items-center justify-between gap-gutter-lg rounded-md border border-mesh-border bg-surface p-gutter-lg"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-gutter-sm">
@@ -573,5 +730,263 @@ export function Explore({ refreshTick = 0, onGoToSources }: ExploreProps) {
         </>
       )}
     </div>
+  );
+}
+
+// --- Modal: Configurar Save (pasta resolvida, custom path, Cloud Saves) ---
+
+function SaveConfigModal({
+  game,
+  onClose,
+  onSaved,
+}: {
+  game: LibraryGame;
+  onClose: () => void;
+  onSaved?: (game: LibraryGame) => void;
+}) {
+  const [resolvedDir, setResolvedDir] = useState("");
+  const [customPath, setCustomPath] = useState(game.custom_save_path);
+  const [autoSave, setAutoSave] = useState(game.auto_cloud_save);
+  const [snapshots, setSnapshots] = useState<GameSnapshotsResponse | null>(null);
+  const [snapError, setSnapError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const loadSnapshots = useCallback(async () => {
+    try {
+      setSnapshots(await listGameCloudSaves(game.steam_app_id));
+      setSnapError(null);
+    } catch (err) {
+      setSnapError(errorMessage(err));
+    }
+  }, [game.steam_app_id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    resolveGameSaveDir(game.steam_app_id)
+      .then((dir) => {
+        if (!cancelled) setResolvedDir(dir);
+      })
+      .catch(() => undefined);
+    void loadSnapshots();
+    return () => {
+      cancelled = true;
+    };
+  }, [game.steam_app_id, loadSnapshots]);
+
+  const persist = async (patch: { customPath?: string; auto?: boolean }) => {
+    const nextCustom = patch.customPath ?? customPath;
+    const nextAuto = patch.auto ?? autoSave;
+    const saved = await saveLibraryGame({
+      steam_app_id: game.steam_app_id,
+      title: game.title,
+      exe_path: game.exe_path,
+      launch_args: game.launch_args,
+      custom_save_path: nextCustom,
+      auto_cloud_save: nextAuto,
+    });
+    setCustomPath(saved.custom_save_path);
+    setAutoSave(saved.auto_cloud_save);
+    onSaved?.(saved);
+    try {
+      setResolvedDir(await resolveGameSaveDir(game.steam_app_id));
+    } catch {
+      setResolvedDir(saved.custom_save_path);
+    }
+    return saved;
+  };
+
+  const handleSavePath = async () => {
+    setBusy("save");
+    setError(null);
+    setNotice(null);
+    try {
+      await persist({});
+      setNotice("Pasta de save salva.");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleToggleAuto = async (next: boolean) => {
+    setAutoSave(next);
+    setBusy("auto");
+    setError(null);
+    try {
+      await persist({ auto: next });
+    } catch (err) {
+      setAutoSave(!next);
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handlePickDir = async () => {
+    try {
+      const path = await selectDirectory();
+      if (path) setCustomPath(path);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+
+  const handleBackup = async () => {
+    setBusy("backup");
+    setError(null);
+    setNotice(null);
+    try {
+      await backupSaveNow(game.steam_app_id);
+      setNotice("Backup enviado para a nuvem.");
+      await loadSnapshots();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRestore = async (snapshotID: string) => {
+    setBusy(`restore-${snapshotID}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await restoreCloudSave(game.steam_app_id, snapshotID);
+      setNotice("Save restaurado da nuvem (backup preventivo guardado localmente).");
+      await loadSnapshots();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const shownDir = resolvedDir || customPath;
+  const snapshotList = snapshots?.snapshots ?? [];
+
+  return (
+    <Modal
+      title={`Configurar Save — ${game.title}`}
+      subtitle="Pasta de save local e sincronização com a nuvem Mesh."
+      wide
+      onClose={busy ? () => undefined : onClose}
+      footer={
+        <>
+          <SecondaryButton disabled={Boolean(busy)} onClick={onClose}>
+            Fechar
+          </SecondaryButton>
+          <PrimaryButton disabled={Boolean(busy)} onClick={() => void handleSavePath()}>
+            {busy === "save" ? "Salvando…" : "Salvar caminho"}
+          </PrimaryButton>
+        </>
+      }
+    >
+      <div className="flex min-w-0 flex-col gap-gutter-lg">
+        <div className="min-w-0 rounded-control border border-mesh-border bg-surface px-gutter-lg py-gutter-md">
+          <p className="text-label-sm font-semibold tracking-wider text-text-muted uppercase">
+            Pasta de save resolvida
+          </p>
+          {shownDir ? (
+            <p className="mt-1 truncate font-mono text-mono-md text-on-surface" title={shownDir}>
+              {shownDir}
+            </p>
+          ) : (
+            <p className="mt-1 text-body-sm text-on-surface-variant">
+              Nenhuma pasta conhecida no catálogo — escolha uma pasta manualmente abaixo.
+            </p>
+          )}
+          {game.custom_save_path && (
+            <p className="mt-1 font-mono text-mono-sm text-on-surface-variant tabular-nums">
+              Customizada: <span className="text-on-surface">{game.custom_save_path}</span>
+            </p>
+          )}
+        </div>
+
+        <div className="grid min-w-0 gap-gutter-md md:grid-cols-[1fr_auto] md:items-end">
+          <TextField
+            label="Pasta de save customizada (vazia = detectar pelo catálogo)"
+            mono
+            placeholder="C:\\Users\\voce\\Saved Games\\MeuJogo"
+            value={customPath}
+            onChange={(event) => setCustomPath(event.target.value)}
+          />
+          <SecondaryButton disabled={Boolean(busy)} onClick={() => void handlePickDir()}>
+            <FolderOpen size={16} /> Selecionar pasta…
+          </SecondaryButton>
+        </div>
+
+        <div className="flex items-center justify-between gap-gutter-lg rounded-control border border-mesh-border bg-surface px-gutter-lg py-gutter-md">
+          <div className="min-w-0">
+            <p className="text-label-lg font-semibold text-on-surface">Backup automático na nuvem</p>
+            <p className="text-body-sm text-on-surface-variant">
+              Verifica conflito antes de jogar e sincroniza o save ao encerrar a sessão.
+            </p>
+          </div>
+          <Switch
+            checked={autoSave}
+            disabled={busy === "auto"}
+            onChange={(next) => void handleToggleAuto(next)}
+            label="Backup automático na nuvem"
+          />
+        </div>
+
+        {notice && (
+          <p className="rounded-control border border-success/40 bg-success/10 px-gutter-lg py-gutter-md text-body-sm text-success">
+            {notice}
+          </p>
+        )}
+        {error && (
+          <p className="rounded-control border border-error/40 bg-error/10 px-gutter-lg py-gutter-md text-body-sm text-error">
+            {error}
+          </p>
+        )}
+
+        <div className="flex min-w-0 flex-col gap-gutter-sm">
+          <div className="flex flex-wrap items-center justify-between gap-gutter-md">
+            <h3 className="text-label-sm font-semibold tracking-wider text-text-muted uppercase">
+              Cloud Saves na nuvem
+            </h3>
+            <SecondaryButton disabled={Boolean(busy)} onClick={() => void handleBackup()} className="px-gutter-md py-1.5">
+              <CloudUpload size={14} /> {busy === "backup" ? "Enviando…" : "Fazer Backup Agora"}
+            </SecondaryButton>
+          </div>
+          {snapError ? (
+            <p className="text-body-sm text-on-surface-variant">
+              Não foi possível listar os saves da nuvem ({snapError}). A configuração local acima
+              continua funcionando.
+            </p>
+          ) : snapshotList.length === 0 ? (
+            <p className="text-body-sm text-on-surface-variant">
+              Nenhum snapshot na nuvem ainda — use “Fazer Backup Agora” para enviar o primeiro save.
+            </p>
+          ) : (
+            <ul className="flex min-w-0 flex-col gap-gutter-sm">
+              {snapshotList.map((snapshot) => (
+                <li
+                  key={snapshot.id}
+                  className="flex min-w-0 flex-wrap items-center justify-between gap-gutter-md rounded-control border border-mesh-border bg-surface px-gutter-lg py-gutter-sm"
+                >
+                  <span className="min-w-0 font-mono text-mono-sm text-on-surface-variant tabular-nums">
+                    {formatDateTime(snapshot.created_at)} • {formatBytes(snapshot.size_bytes)} •{" "}
+                    {shortHash(snapshot.sha256)}
+                    {snapshot.note ? ` • ${snapshot.note}` : ""}
+                  </span>
+                  <SecondaryButton
+                    className="shrink-0 px-gutter-md py-1.5"
+                    disabled={Boolean(busy)}
+                    onClick={() => void handleRestore(snapshot.id)}
+                  >
+                    <RefreshCw size={14} /> {busy === `restore-${snapshot.id}` ? "Restaurando…" : "Restaurar"}
+                  </SecondaryButton>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </Modal>
   );
 }

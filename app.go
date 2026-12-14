@@ -1225,6 +1225,54 @@ func (a *App) SaveLibraryGame(req SaveLibraryGameRequest) (repository.LibraryGam
 	return *saved, nil
 }
 
+// AddGameToLibrary adiciona um jogo do catalog_cache local à biblioteca
+// (idempotente: já vinculado retorna o registro atual) e sincroniza com o
+// servidor em background — falha de rede/atraso NUNCA derruba o vínculo
+// local, que é a fonte da verdade para a aba Biblioteca.
+func (a *App) AddGameToLibrary(appID int64) (repository.LibraryGame, error) {
+	if err := a.requireLibrary(); err != nil {
+		return repository.LibraryGame{}, err
+	}
+	if appID <= 0 {
+		return repository.LibraryGame{}, fmt.Errorf("mesh-launcher: steam_app_id inválido")
+	}
+	if existing, err := a.library.GetByAppID(a.appCtx(), appID); err == nil {
+		return *existing, nil
+	} else if !errors.Is(err, repository.ErrNotFound) {
+		return repository.LibraryGame{}, err
+	}
+	if a.catalog == nil {
+		return repository.LibraryGame{}, fmt.Errorf("mesh-launcher: catálogo local não inicializado")
+	}
+	cat, err := a.catalog.GetByAppID(a.appCtx(), appID)
+	if err != nil {
+		return repository.LibraryGame{}, fmt.Errorf("mesh-launcher: jogo %d não está no catálogo local: %w", appID, err)
+	}
+	game := repository.LibraryGame{
+		SteamAppID:    appID,
+		Title:         cat.Title,
+		AutoCloudSave: true,
+	}
+	if err := a.library.Upsert(a.appCtx(), &game); err != nil {
+		return repository.LibraryGame{}, err
+	}
+	saved, err := a.library.GetByAppID(a.appCtx(), appID)
+	if err != nil {
+		return repository.LibraryGame{}, err
+	}
+	// Best-effort: PUT /library/{appId} com playtime 0 para o jogo
+	// existir na biblioteca do servidor. Offline/atraso é ignorado
+	// (o próximo LaunchGame/upsert pós-sessão ressincroniza o total).
+	if a.client != nil {
+		go func() {
+			if _, uerr := a.client.UpsertLibraryGame(context.Background(), appID, 0, time.Time{}); uerr != nil {
+				_ = a.handleAuthError(uerr)
+			}
+		}()
+	}
+	return *saved, nil
+}
+
 // RemoveLibraryGame desvincula um jogo local (não apaga arquivos do jogo).
 func (a *App) RemoveLibraryGame(appID int64) error {
 	if err := a.requireLibrary(); err != nil {

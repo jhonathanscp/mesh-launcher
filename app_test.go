@@ -555,3 +555,58 @@ func TestAppSyncCatalogExploreAndOnDemandDetails(t *testing.T) {
 		t.Fatalf("descrição deveria estar persistida no SQLite: %+v err=%v", again.Catalog, err)
 	}
 }
+
+func TestAddGameToLibraryAndCustomSavePath(t *testing.T) {
+	app := newTestApp(t, authMux())
+	ctx := context.Background()
+
+	if err := app.catalog.Upsert(ctx, &repository.CatalogGame{
+		SteamAppID: 1332010, Title: "Stray", Slug: "stray", NormalizedName: "stray",
+		CoverURL: "https://example.invalid/stray.jpg", HeaderURL: "https://example.invalid/stray-hero.jpg",
+		SavePathsWinJSON: `["%USERPROFILE%\\Saved Games\\Stray"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Jogo fora do catálogo local: erro claro, nada persistido.
+	if _, err := app.AddGameToLibrary(999999); err == nil {
+		t.Error("AddGameToLibrary fora do catálogo deveria falhar")
+	}
+
+	game, err := app.AddGameToLibrary(1332010)
+	if err != nil {
+		t.Fatalf("AddGameToLibrary: %v", err)
+	}
+	if game.Title != "Stray" || !game.AutoCloudSave {
+		t.Errorf("game = %+v, want Stray com auto_cloud_save", game)
+	}
+	stored, err := app.library.GetByAppID(ctx, 1332010)
+	if err != nil || stored.Title != "Stray" {
+		t.Fatalf("vínculo não persistido: %+v err=%v", stored, err)
+	}
+
+	// Idempotente: segunda chamada retorna o mesmo registro.
+	again, err := app.AddGameToLibrary(1332010)
+	if err != nil || again.SteamAppID != 1332010 {
+		t.Errorf("segunda adição = %+v err=%v", again, err)
+	}
+
+	// Salvar custom_save_path a partir do jogo recém-adicionado (fluxo do
+	// botão Configurar Save) e resolver a pasta expandida.
+	if _, err := app.SaveLibraryGame(SaveLibraryGameRequest{
+		SteamAppID:     1332010,
+		Title:          "Stray",
+		CustomSavePath: `%APPDATA%\MeshTestSaves\Stray`,
+		AutoCloudSave:  true,
+	}); err != nil {
+		t.Fatalf("SaveLibraryGame custom: %v", err)
+	}
+	resolved, err := app.ResolveGameSaveDir(1332010)
+	if err != nil {
+		t.Fatalf("ResolveGameSaveDir: %v", err)
+	}
+	normalized := strings.ReplaceAll(resolved, "\\", "/")
+	if !strings.Contains(normalized, "MeshTestSaves/Stray") || strings.Contains(normalized, "%") {
+		t.Errorf("resolved = %q, want caminho expandido terminando em MeshTestSaves/Stray", resolved)
+	}
+}

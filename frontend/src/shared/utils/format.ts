@@ -150,17 +150,33 @@ export function errorMessage(error: unknown): string {
   const raw = (error instanceof Error ? error.message : String(error)).trim();
   if (!raw) return "Algo deu errado. Tente novamente.";
 
-  if (/401|unauthori[sz]ed|forbidden|sessão expirada|session expired|n[aã]o autenticado|token.*(expir|inv[aá]lid)|credenciais inv[aá]lidas/i.test(raw)) {
+  // Status HTTP explícito (formato do ApiError Go: "CODE (HTTP nnn): msg",
+  // ou texto puro "HTTP 413 ..."). Ele tem prioridade sobre palavras
+  // soltas na mensagem, que podem mascarar o diagnóstico real.
+  const statusMatch = raw.match(/\bHTTP\s*(\d{3})\b/i) ?? raw.match(/^\s*(\d{3})\b/);
+  const status = statusMatch ? Number(statusMatch[1]) : 0;
+
+  // 413 (inclusive resposta HTML do Traefik convertida pelo cliente Go):
+  // nunca mascarar como servidor offline.
+  if (status === 413 || /payload[_ ]too[_ ]large|request entity too large/i.test(raw)) {
+    return "O arquivo de save ultrapassa o tamanho máximo permitido (100 MB).";
+  }
+  if (status === 401 || /unauthori[sz]ed|forbidden|sessão expirada|session expired|n[aã]o autenticado|token.*(expir|inv[aá]lid)|credenciais inv[aá]lidas/i.test(raw)) {
     return "Sua sessão expirou. Faça login novamente.";
   }
-  if (/connection refused|no such host|timeout|timed out|econnrefused|enotfound|network|offline|tls handshake|failed to fetch|load failed|sem conex[aã]o/i.test(raw)) {
-    return "Não foi possível conectar ao servidor. Verifique sua internet.";
-  }
-  if (/502|503|500|bad gateway|service unavailable|internal_error|indispon[ií]vel/i.test(raw)) {
+  // "Temporariamente indisponível" é reservado para 502/503/504 e
+  // falhas reais de rede (timeout, connection refused, no such host).
+  if (status === 502 || status === 503 || status === 504) {
     return "O servidor está temporariamente indisponível. Tente novamente em instantes.";
   }
-  if (/404|not[_\s-]*found|n[aã]o encontrado/i.test(raw)) {
+  if (status === 404 || /not[_\s-]*found|n[aã]o encontrado/i.test(raw)) {
     return "Recurso não encontrado no servidor.";
+  }
+  if (/connection refused|no such host|timeout|timed out|econnrefused|enotfound|network|offline|tls handshake|failed to fetch|load failed|sem conex[aã]o/i.test(raw)) {
+    return "O servidor está temporariamente indisponível. Tente novamente em instantes.";
+  }
+  if (/bad gateway|service unavailable|gateway timeout/i.test(raw)) {
+    return "O servidor está temporariamente indisponível. Tente novamente em instantes.";
   }
 
   let msg = raw;
@@ -173,6 +189,7 @@ export function errorMessage(error: unknown): string {
     const trimmed = msg.trim();
     const next = trimmed
       .replace(/^[A-Z][A-Z0-9_]*\s*:\s*/, "")
+      .replace(/^HTTP\s*\d{3}\s*:\s*/i, "")
       .replace(/^[a-z][a-z0-9_]*:\s*/, "");
     if (next === trimmed) {
       msg = trimmed;
@@ -188,5 +205,11 @@ export function errorMessage(error: unknown): string {
   if (!msg) return "Algo deu errado. Tente novamente.";
   if (msg.length > 240) msg = `${msg.slice(0, 237)}…`;
   const first = msg.charAt(0);
-  return first === first.toLowerCase() ? first.toUpperCase() + msg.slice(1) : msg;
+  const cleaned = first === first.toLowerCase() ? first.toUpperCase() + msg.slice(1) : msg;
+  // 400/500: mostre o status junto da mensagem sanitizada da API —
+  // nunca disfarce erro do servidor como "offline".
+  if (status === 400 || status === 500) {
+    return `Erro (HTTP ${status}): ${cleaned}`;
+  }
+  return cleaned;
 }

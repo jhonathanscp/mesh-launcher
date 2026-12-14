@@ -1,6 +1,7 @@
 package serverclient_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -461,6 +462,106 @@ func TestUploadAndDownloadSaveZip(t *testing.T) {
 	}
 	if !strings.Contains(string(got), "zip-simulado") {
 		t.Errorf("conteúdo baixado inesperado: %q", got)
+	}
+}
+
+// Upload de save grande (20 MiB) contra httptest: o cliente usa o
+// timeout longo de transferência e o multipart chega íntegro.
+func TestUploadSaveZipLargeAgainstTestServer(t *testing.T) {
+	const size = 20 << 20
+	var gotBytes int64
+	var gotAuth, gotCT string
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/saves/{appId}", func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotCT = r.Header.Get("Content-Type")
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			writeErr(w, 400, "BAD_REQUEST", "campo file ausente")
+			return
+		}
+		defer file.Close()
+		n, _ := io.Copy(io.Discard, file)
+		gotBytes = n
+		writeJSON(t, w, 201, map[string]any{
+			"deduplicated": false,
+			"snapshot": map[string]any{
+				"id": "snap-large", "sha256": strings.Repeat("a", 64),
+				"size_bytes": n, "created_at": "2026-12-08T23:45:12Z",
+			},
+		})
+	})
+	store := &fakeTokenStore{access: "tok", refresh: "ref"}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, store)
+
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "big-save.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := bytes.Repeat([]byte{0x5a, 0x33, 0x9e, 0x71}, 1<<16)
+	for written := 0; written < size; {
+		n, werr := f.Write(chunk)
+		written += n
+		if werr != nil {
+			t.Fatal(werr)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	up, err := client.UploadSaveZip(context.Background(), 241100, zipPath, "Backup manual via launcher")
+	if err != nil {
+		t.Fatalf("UploadSaveZip large: %v", err)
+	}
+	if gotBytes != size {
+		t.Errorf("servidor recebeu %d bytes do arquivo, want %d", gotBytes, size)
+	}
+	if gotAuth != "Bearer tok" {
+		t.Errorf("Authorization = %q, want Bearer tok", gotAuth)
+	}
+	if !strings.HasPrefix(gotCT, "multipart/form-data") {
+		t.Errorf("Content-Type = %q, want multipart/form-data", gotCT)
+	}
+	if up.Snapshot.SizeBytes != size {
+		t.Errorf("snapshot size = %d, want %d", up.Snapshot.SizeBytes, size)
+	}
+}
+
+// Um 413 com corpo HTML (ex.: Traefik) vira *ApiError 413 tipado — é
+// esse erro que o frontend traduz para a mensagem de tamanho máximo,
+// nunca para "servidor indisponível".
+func TestUploadSaveZip413HTMLBecomesTypedApiError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/saves/{appId}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = w.Write([]byte("<html><head><title>413 Request Entity Too Large</title></head><body>too large</body></html>"))
+	})
+	store := &fakeTokenStore{access: "tok", refresh: "ref"}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, store)
+
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "save.zip")
+	if err := os.WriteFile(zipPath, []byte("zip-simulado"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := client.UploadSaveZip(context.Background(), 241100, zipPath, "")
+	if err == nil {
+		t.Fatal("esperado erro 413")
+	}
+	var apiErr *serverclient.ApiError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 413 {
+		t.Fatalf("err = %v, want *ApiError 413", err)
+	}
+	if !strings.Contains(err.Error(), "413") {
+		t.Errorf("mensagem = %q, want conter 413 para o frontend classificar", err.Error())
 	}
 }
 

@@ -30,6 +30,9 @@ type CloudClient interface {
 	GetGameSnapshots(ctx context.Context, appID int64) (*serverclient.GameSnapshotsResponse, error)
 	UploadSaveZip(ctx context.Context, appID int64, zipPath, note string) (*serverclient.UploadSaveResponse, error)
 	DownloadSnapshotZip(ctx context.Context, appID int64, snapshotID, destPath string) error
+	// UpsertLibraryGame garante o vínculo do jogo na biblioteca do
+	// servidor antes do primeiro upload (PUT /api/v1/library/{appId}).
+	UpsertLibraryGame(ctx context.Context, appID int64, playtimeMinutes int64, lastPlayedAt time.Time) (*serverclient.UpsertLibraryGameResponse, error)
 }
 
 // SyncEvent é o payload de EventSynced.
@@ -396,6 +399,18 @@ func (s *Syncer) uploadCurrent(ctx context.Context, appID int64, note, action st
 		s.emit(SyncEvent{AppID: appID, SHA256: hash, Action: "unchanged",
 			Message: "Save local já está sincronizado com a nuvem."})
 		return nil
+	}
+	// Pré-vínculo: garanta o jogo na biblioteca do servidor antes de
+	// enviar o .zip, para o primeiro backup nunca falhar por falta de
+	// vínculo remoto (o servidor também auto-vincula ao receber).
+	var lastPlayed time.Time
+	if game.LastPlayedAt != nil && strings.TrimSpace(*game.LastPlayedAt) != "" {
+		if parsed, perr := time.Parse(time.RFC3339, strings.TrimSpace(*game.LastPlayedAt)); perr == nil {
+			lastPlayed = parsed
+		}
+	}
+	if _, err := s.cloud.UpsertLibraryGame(ctx, appID, game.PlaytimeMinutes, lastPlayed); err != nil {
+		return fmt.Errorf("savesync: vincular jogo na biblioteca do servidor: %w", err)
 	}
 	resp, err := s.cloud.UploadSaveZip(ctx, appID, zipPath, note)
 	if err != nil {

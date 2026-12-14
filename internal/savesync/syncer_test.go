@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jhonathanscp/mesh-launcher/internal/database"
 	"github.com/jhonathanscp/mesh-launcher/internal/database/repository"
@@ -14,19 +15,33 @@ import (
 )
 
 type fakeCloud struct {
-	snapshots  []serverclient.SaveSnapshot
-	zipByID    map[string][]byte
-	uploads    int
-	lastNote   string
-	lastAppID  int64
-	uploadHash string
+	snapshots        []serverclient.SaveSnapshot
+	zipByID          map[string][]byte
+	uploads          int
+	lastNote         string
+	lastAppID        int64
+	uploadHash       string
+	libraryUpserts   int
+	libraryPlaytime  int64
+	uploadAfterLink  bool
+	linkedBeforeUp   bool
 }
 
 func (f *fakeCloud) GetGameSnapshots(_ context.Context, _ int64) (*serverclient.GameSnapshotsResponse, error) {
 	return &serverclient.GameSnapshotsResponse{Snapshots: f.snapshots}, nil
 }
 
+func (f *fakeCloud) UpsertLibraryGame(_ context.Context, _ int64, playtimeMinutes int64, _ time.Time) (*serverclient.UpsertLibraryGameResponse, error) {
+	f.libraryUpserts++
+	f.libraryPlaytime = playtimeMinutes
+	f.linkedBeforeUp = f.uploads == 0
+	return &serverclient.UpsertLibraryGameResponse{}, nil
+}
+
 func (f *fakeCloud) UploadSaveZip(_ context.Context, appID int64, zipPath, note string) (*serverclient.UploadSaveResponse, error) {
+	if f.libraryUpserts > 0 {
+		f.uploadAfterLink = true
+	}
 	f.uploads++
 	f.lastNote = note
 	f.lastAppID = appID
@@ -110,6 +125,9 @@ func TestBackupNowDedupeByHash(t *testing.T) {
 	}
 	if cloud.uploads != 1 {
 		t.Fatalf("uploads = %d, want 1", cloud.uploads)
+	}
+	if cloud.libraryUpserts < 1 || !cloud.uploadAfterLink {
+		t.Errorf("pré-vínculo não executado antes do upload (upserts=%d afterLink=%v)", cloud.libraryUpserts, cloud.uploadAfterLink)
 	}
 	game, _ := lib.GetByAppID(ctx, 42)
 	if game.LastSyncedSHA256 == "" || game.LastSyncedSHA256 != cloud.uploadHash {

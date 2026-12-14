@@ -10,7 +10,6 @@ interface SidebarProps {
   onNavigate: (view: ViewName) => void;
   activeDownloads: number;
   user: User | null;
-  serverOnline: boolean | null;
   syncStatus?: SyncStatus | null;
   catalogSyncing?: boolean;
 }
@@ -63,7 +62,7 @@ function NavItem({ active, onClick, icon, label, badge }: NavItemProps) {
 }
 
 /** Sidebar persistente (220px, #11111A) com navegação e conta resumida. */
-export function Sidebar({ view, onNavigate, activeDownloads, user, serverOnline, syncStatus, catalogSyncing }: SidebarProps) {
+export function Sidebar({ view, onNavigate, activeDownloads, user, syncStatus, catalogSyncing }: SidebarProps) {
   return (
     <aside className="flex w-[220px] shrink-0 flex-col justify-between border-r border-mesh-border bg-surface">
       <div>
@@ -114,20 +113,6 @@ export function Sidebar({ view, onNavigate, activeDownloads, user, serverOnline,
       </div>
 
       <div className="flex flex-col gap-gutter-md border-t border-mesh-border p-gutter-md">
-        <div className="flex items-center gap-gutter-sm rounded-control border border-mesh-border bg-surface-variant px-gutter-sm py-2">
-          <span
-            className={`h-2 w-2 shrink-0 rounded-full ${serverOnline ? "bg-success" : "bg-warning"}`}
-            aria-hidden="true"
-          />
-          <span className="truncate text-body-sm text-on-surface-variant">
-            {serverOnline === null
-              ? "Verificando servidor…"
-              : serverOnline
-                ? "Servidor Conectado • Cloud Sync"
-                : "Servidor offline • modo local"}
-          </span>
-        </div>
-
         <div className="flex items-center justify-between gap-gutter-sm px-1">
           <div className="flex min-w-0 items-center gap-gutter-sm">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-mesh-border bg-surface-variant text-secondary-soft">

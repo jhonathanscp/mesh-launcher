@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Sidebar, type ViewName } from "./shared/components/Sidebar";
 import { TitleBar } from "./shared/components/TitleBar";
 import { Explore } from "./features/explore/Explore";
+import { GameDetail } from "./features/explore/GameDetail";
 import { Library } from "./features/library/Library";
 import { Downloads } from "./features/downloads/Downloads";
 import { Sources } from "./features/sources/Sources";
@@ -65,6 +66,22 @@ export default function App() {
   const [sourcesRefreshTick, setSourcesRefreshTick] = useState(0);
   const [catalogSyncing, setCatalogSyncing] = useState(false);
   const [exploreRefreshTick, setExploreRefreshTick] = useState(0);
+
+  // Navegação do Explorar elevada: sobrevive à troca de abas (o painel de
+  // detalhes aberto continua aberto ao voltar), inclusive ao descarregar
+  // a UI leve na bandeja (estado React, não no componente desmontado).
+  const [exploreSelectedAppId, setExploreSelectedAppId] = useState<number | null>(null);
+  const [explorePage, setExplorePage] = useState(0);
+  const [exploreSearch, setExploreSearch] = useState("");
+  const [exploreGenre, setExploreGenre] = useState("Todos");
+  const [exploreOnlyWithSources, setExploreOnlyWithSources] = useState(false);
+  // Metadados locais do card da Biblioteca: título/capa reaproveitados no
+  // painel de detalhes quando o cache do catálogo está incompleto.
+  const [librarySelected, setLibrarySelected] = useState<{
+    appId: number;
+    title: string;
+    cover?: string;
+  } | null>(null);
 
   const refreshSyncStatus = useCallback(() => {
     if (!hasWailsBindings()) return;
@@ -205,6 +222,52 @@ export default function App() {
     setSessionState(next ? "authed" : "guest");
   }, []);
 
+  // Abrir/fechar o painel de detalhes também volta ao topo.
+  useEffect(() => {
+    resetMainScroll();
+  }, [exploreSelectedAppId, librarySelected]);
+
+  // O detalhe é renderizado apenas na aba de origem; o estado fica elevado,
+  // então voltar para a aba reabre o mesmo jogo (com página/filtros).
+  const activeDetail =
+    view === "explore" && exploreSelectedAppId !== null
+      ? { appId: exploreSelectedAppId, origin: "explore" as const }
+      : view === "library" && librarySelected !== null
+        ? {
+            appId: librarySelected.appId,
+            origin: "library" as const,
+            fallbackTitle: librarySelected.title,
+            fallbackCover: librarySelected.cover,
+          }
+        : null;
+  const closeDetail = useCallback(() => {
+    setExploreSelectedAppId(null);
+    setLibrarySelected(null);
+  }, []);
+  // Filtro novo no Explorar volta para a primeira página.
+  const handleExploreSearchChange = useCallback((value: string) => {
+    setExploreSearch(value);
+    setExplorePage(0);
+  }, []);
+  const handleExploreGenreChange = useCallback((value: string) => {
+    setExploreGenre(value);
+    setExplorePage(0);
+  }, []);
+  const handleExploreOnlyWithSourcesChange = useCallback((value: boolean) => {
+    setExploreOnlyWithSources(value);
+    setExplorePage(0);
+  }, []);
+  const goToLibraryFromDetail = useCallback(() => {
+    setExploreSelectedAppId(null);
+    setLibrarySelected(null);
+    setView("library");
+  }, []);
+  const goToSourcesFromDetail = useCallback(() => {
+    setExploreSelectedAppId(null);
+    setLibrarySelected(null);
+    setView("sources");
+  }, []);
+
   const handleAuthSuccess = useCallback(
     (next: User | null) => {
       setUser(next);
@@ -231,22 +294,42 @@ export default function App() {
             onNavigate={setView}
             activeDownloads={activeDownloads}
             user={user}
-            serverOnline={health ? health.status === "ok" : null}
             syncStatus={syncStatus}
             catalogSyncing={catalogSyncing}
           />
           <main id="app-scroll" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-canvas p-gutter-2xl">
-            {view === "explore" && (
+            {activeDetail !== null ? (
+              <GameDetail
+                appId={activeDetail.appId}
+                origin={activeDetail.origin}
+                fallbackTitle={activeDetail.fallbackTitle}
+                fallbackCover={activeDetail.fallbackCover}
+                onBack={closeDetail}
+                onGoToSources={goToSourcesFromDetail}
+                onGoToLibrary={goToLibraryFromDetail}
+              />
+            ) : view === "explore" ? (
               <Explore
                 refreshTick={exploreRefreshTick}
-                onGoToSources={() => setView("sources")}
-                onGoToLibrary={() => setView("library")}
+                search={exploreSearch}
+                genre={exploreGenre}
+                onlyWithSources={exploreOnlyWithSources}
+                pageIndex={explorePage}
+                onSearchChange={handleExploreSearchChange}
+                onGenreChange={handleExploreGenreChange}
+                onOnlyWithSourcesChange={handleExploreOnlyWithSourcesChange}
+                onPageChange={setExplorePage}
+                onOpenGame={setExploreSelectedAppId}
               />
+            ) : view === "library" ? (
+              <Library onOpenGame={setLibrarySelected} />
+            ) : view === "downloads" ? (
+              <Downloads />
+            ) : view === "sources" ? (
+              <Sources syncStatus={syncStatus} refreshTick={sourcesRefreshTick} />
+            ) : (
+              <Settings onUserChange={handleUserChange} />
             )}
-            {view === "library" && <Library />}
-            {view === "downloads" && <Downloads />}
-            {view === "sources" && <Sources syncStatus={syncStatus} refreshTick={sourcesRefreshTick} />}
-            {view === "settings" && <Settings onUserChange={handleUserChange} />}
           </main>
         </div>
       )}

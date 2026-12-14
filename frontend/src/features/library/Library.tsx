@@ -59,7 +59,12 @@ function syncLabel(game: LibraryGame): { text: string; tone: string } {
   return { text: "Nuvem Sincronizada", tone: "border-success/40 bg-success/10 text-success" };
 }
 
-export function Library() {
+export function Library({
+  onOpenGame,
+}: {
+  /** Abre o painel de detalhes reaproveitando os metadados locais do card. */
+  onOpenGame?: (game: { appId: number; title: string; cover?: string }) => void;
+}) {
   const [games, setGames] = useState<LibraryGame[]>([]);
   const [covers, setCovers] = useState<Map<number, string>>(new Map());
   const [filter, setFilter] = useState<Filter>("all");
@@ -262,10 +267,34 @@ export function Library() {
           {filtered.map((game) => {
             const sync = syncLabel(game);
             const cover = covers.get(game.steam_app_id);
+            const openDetail = onOpenGame
+              ? () =>
+                  onOpenGame({
+                    appId: game.steam_app_id,
+                    title: game.title,
+                    cover: cover || undefined,
+                  })
+              : undefined;
             return (
               <article
                 key={game.steam_app_id}
-                className="flex gap-gutter-lg overflow-hidden rounded-md border border-mesh-border bg-surface p-gutter-md transition-colors hover:border-primary-glow/60"
+                onClick={openDetail}
+                onKeyDown={
+                  openDetail
+                    ? (event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          openDetail();
+                        }
+                      }
+                    : undefined
+                }
+                role={openDetail ? "button" : undefined}
+                tabIndex={openDetail ? 0 : undefined}
+                title={openDetail ? `Ver detalhes de ${game.title}` : undefined}
+                className={`flex gap-gutter-lg overflow-hidden rounded-md border border-mesh-border bg-surface p-gutter-md transition-colors hover:border-primary-glow/60 focus-visible:border-primary-glow focus-visible:outline-none ${
+                  openDetail ? "cursor-pointer" : ""
+                }`}
               >
                 <div className="relative aspect-[2/3] w-24 shrink-0 overflow-hidden rounded-sm bg-surface-elevated">
                   {cover ? (
@@ -297,14 +326,29 @@ export function Library() {
                   <div className="mt-auto flex flex-wrap gap-gutter-sm pt-gutter-md">
                     <PrimaryButton
                       disabled={launchBusy || runningAppID !== 0}
-                      onClick={() => void handlePlay(game)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handlePlay(game);
+                      }}
                     >
                       <Play size={16} /> {runningAppID === game.steam_app_id ? "Em Execução" : "Jogar"}
                     </PrimaryButton>
-                    <SecondaryButton onClick={() => setSavesGame(game)}>
+                    <SecondaryButton
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSavesGame(game);
+                      }}
+                    >
                       <CloudUpload size={16} /> Cloud Saves
                     </SecondaryButton>
-                    <DangerButton aria-label={`Remover ${game.title}`} title="Remover da biblioteca" onClick={() => setRemoveGameTarget(game)}>
+                    <DangerButton
+                      aria-label={`Remover ${game.title}`}
+                      title="Remover da biblioteca"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setRemoveGameTarget(game);
+                      }}
+                    >
                       <Trash2 size={16} />
                     </DangerButton>
                   </div>

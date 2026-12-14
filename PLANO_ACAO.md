@@ -305,6 +305,7 @@ Todas as tabelas abaixo são criadas na migration inicial `internal/database/mig
   - Barra de busca instantânea conectada ao SQLite FTS5 (`SearchLocalCatalog`), filtro por gênero e alternância entre *Catálogo Disponível nas Minhas Fontes* e *Catálogo Geral do Servidor*.
   - Grid de cards com capa vertical `600x900`, título, ano, gêneros e badge indicando quantas opções de repack estão disponíveis nas fontes locais.
   - **Drawer / Página de Detalhes do Jogo:** Banner `library_hero`, screenshots, sinopse, desenvolvedor, caminhos de save suportados e lista agrupada de todos os repacks encontrados nas fontes do usuário (mostrando fonte de origem, nome do release, tamanho, data e botão **Baixar via Torrent**).
+  - **Painel de detalhes reutilizável (`GameDetail`):** componente único para Explorar e Biblioteca; no Explorar, busca/filtros/página e o jogo aberto vivem no `App` e sobrevivem à troca de abas (voltar reabre o mesmo jogo no mesmo ponto, com “← Voltar para Explorar”).
 - [x] **Fontes (`features/sources`):**
   - Formulário para adicionar nova URL JSON Hydra (com botão rápido para colar URL).
   - Lista de fontes cadastradas com switch ativo/inativo, contador de jogos indexados, data da última sincronização, botão **Sincronizar Agora** (com feedback de progresso) e botão **Remover**.
@@ -315,6 +316,7 @@ Todas as tabelas abaixo são criadas na migration inicial `internal/database/mig
   - Grid/lista dos jogos instalados localmente com tempo total jogado (`JetBrains Mono`), status do último Cloud Save e botão principal **Jogar** (que muda para **Em Execução** enquanto o jogo estiver aberto).
   - Modal **Adicionar / Vincular Jogo Local**: permite selecionar um `.exe` no computador e associá-lo a um `steam_app_id` do catálogo (para jogos já instalados antes do Mesh ou baixados externamente).
   - Drawer de **Cloud Saves do Jogo**: exibe pasta de save detectada (com botão para personalizar pasta), histórico das últimas 5 versões na nuvem (`GET /api/v1/saves/{appId}`) e botões **Fazer Backup Agora** e **Restaurar Versão**.
+  - **Card abre o detalhe:** clicar na capa, no título ou na área livre do card abre o `GameDetail` com “← Voltar para Biblioteca” (título/capa locais como fallback quando o cache do catálogo está incompleto); **Jogar**, **Cloud Saves** e **Remover** usam `stopPropagation`.
 - [x] **Configurações (`features/settings`):**
   - **Conta Mesh:** Login / Criar Conta diretamente no launcher (`POST /api/v1/auth/login` / `register`), exibindo usuário conectado, cota de saves usada e botão *Desconectar*.
   - **Servidor:** Campo editável de URL do servidor (padrão `https://mesh.dinolabz.duckdns.org`) com botão *Testar Conexão* (`GET /health`).

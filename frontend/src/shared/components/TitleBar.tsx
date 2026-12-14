@@ -44,11 +44,13 @@ export function TitleBar({ health, healthError, downloadSpeedBPS }: TitleBarProp
   }, []);
 
   const online = health?.status === "ok";
-  const statusText = healthError
-    ? "Servidor offline"
-    : online
-      ? `Servidor conectado • ${health.database}`
-      : "Verificando servidor…";
+  // Texto único e limpo (sem o enum cru "connected"/database anexado).
+  const statusText = online
+    ? "Servidor conectado"
+    : healthError
+      ? "Servidor desconectado"
+      : "Reconectando...";
+  const dotClass = online ? "bg-success" : healthError ? "bg-error" : "bg-warning";
 
   return (
     <header
@@ -58,14 +60,8 @@ export function TitleBar({ health, healthError, downloadSpeedBPS }: TitleBarProp
       <div className="flex min-w-0 items-center gap-gutter-sm">
         <MeshLogo size={22} />
         <span className="text-title-md font-bold tracking-widest text-on-surface">MESH</span>
-        <span
-          className="ml-gutter-md hidden items-center gap-gutter-xs rounded-sm border border-mesh-border bg-surface-variant px-2 py-0.5 md:inline-flex"
-          title={healthError ?? undefined}
-        >
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${online ? "bg-success" : "bg-warning"}`}
-            aria-hidden="true"
-          />
+        <span className="ml-gutter-md hidden items-center gap-gutter-xs rounded-sm border border-mesh-border bg-surface-variant px-2 py-0.5 md:inline-flex">
+          <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} aria-hidden="true" />
           <span className="truncate text-label-sm text-on-surface-variant">{statusText}</span>
         </span>
       </div>

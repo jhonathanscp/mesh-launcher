@@ -129,4 +129,39 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  /*
+   * Scrollbar fina do tema Mesh (WebView2/Chromium): 7px, sem setas,
+   * trilha transparente e thumb violeta arredondado.
+   * NÃO definir scrollbar-width/scrollbar-color junto: o Chromium
+   * ignora o border-radius e volta a desenhar setas padrão.
+   */
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  *::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  *::-webkit-scrollbar-track,
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    border-radius: 9999px;
+    background: rgba(139, 92, 246, 0.28);
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: rgba(139, 92, 246, 0.55);
+  }
+
+  *::-webkit-scrollbar-thumb:active {
+    background: rgba(139, 92, 246, 0.8);
+  }
 }

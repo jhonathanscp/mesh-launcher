@@ -1359,6 +1359,13 @@ func (a *App) ListGameCloudSaves(appID int64) (*serverclient.GameSnapshotsRespon
 	}
 	res, err := a.client.GetGameSnapshots(a.appCtx(), appID)
 	if err != nil {
+		if serverclient.IsNotFound(err) {
+			// Sem snapshots ainda: estado vazio normal, nunca erro na UI.
+			return &serverclient.GameSnapshotsResponse{
+				SteamAppID: appID,
+				Snapshots:  []serverclient.SaveSnapshot{},
+			}, nil
+		}
 		_ = a.handleAuthError(err)
 	}
 	return res, err

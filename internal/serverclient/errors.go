@@ -42,6 +42,12 @@ func IsAuthError(err error) bool {
 	return false
 }
 
+// IsNotFound reports whether err is an HTTP 404 from the server.
+func IsNotFound(err error) bool {
+	var apiErr *ApiError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == 404
+}
+
 // IsUnauthorized reports whether err is a 401 auth failure.
 func IsUnauthorized(err error) bool {
 	if errors.Is(err, ErrUnauthorized) {

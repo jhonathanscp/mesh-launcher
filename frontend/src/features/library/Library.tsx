@@ -46,6 +46,7 @@ import {
   formatBytes,
   formatDateTime,
   formatPlaytime,
+  isNotFoundError,
   shortHash,
 } from "../../shared/utils/format";
 
@@ -323,7 +324,17 @@ export function Library() {
           }}
         />
       )}
-      {savesGame && <CloudSavesModal game={savesGame} onClose={() => setSavesGame(null)} />}
+      {savesGame && (
+        <CloudSavesModal
+          game={savesGame}
+          onClose={() => setSavesGame(null)}
+          onChanged={() =>
+            void listLibraryGames()
+              .then(setGames)
+              .catch(() => undefined)
+          }
+        />
+      )}
 
       {removeGameTarget && (
         <ConfirmModal
@@ -621,7 +632,15 @@ function LinkGameModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
 
 // --- Modal/Drawer: histórico de Cloud Saves ---
 
-function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => void }) {
+function CloudSavesModal({
+  game,
+  onClose,
+  onChanged,
+}: {
+  game: LibraryGame;
+  onClose: () => void;
+  onChanged?: () => void;
+}) {
   const [data, setData] = useState<GameSnapshotsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -629,6 +648,7 @@ function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => 
   const [resolvedDir, setResolvedDir] = useState<string>("");
   const [pendingDeleteID, setPendingDeleteID] = useState<string | null>(null);
   const [deletingSnapshot, setDeletingSnapshot] = useState(false);
+  const [changingDir, setChangingDir] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -636,7 +656,14 @@ function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => 
       setData(await listGameCloudSaves(game.steam_app_id));
       setError(null);
     } catch (err) {
-      setError(errorMessage(err));
+      if (isNotFoundError(err)) {
+        // Sem snapshots ainda: estado vazio normal, sem banner de erro
+        // (servidores antigos respondiam 404 para a lista vazia).
+        setData({ steam_app_id: game.steam_app_id, save_paths_win: [], snapshots: [] });
+        setError(null);
+      } else {
+        setError(errorMessage(err));
+      }
     } finally {
       setLoading(false);
     }
@@ -667,6 +694,31 @@ function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => 
     game.custom_save_path ||
     data?.save_paths_win[0] ||
     "Nenhuma pasta conhecida — vincule uma pasta customizada no jogo ou sincronize o catálogo.";
+
+  const handleChangeDir = async () => {
+    setChangingDir(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const path = await selectDirectory();
+      if (!path) return;
+      await saveLibraryGame({
+        steam_app_id: game.steam_app_id,
+        title: game.title,
+        exe_path: game.exe_path,
+        launch_args: game.launch_args,
+        custom_save_path: path,
+        auto_cloud_save: game.auto_cloud_save,
+      });
+      setResolvedDir(path);
+      setNotice("Pasta de save atualizada.");
+      onChanged?.();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setChangingDir(false);
+    }
+  };
 
   const handleRestore = async (snapshotID: string) => {
     setNotice(null);
@@ -725,7 +777,18 @@ function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => 
           <p className="flex items-center gap-gutter-sm text-label-sm font-semibold tracking-wider text-text-muted uppercase">
             <HardDrive size={14} /> Pasta de Save Detectada (Windows)
           </p>
-          <p className="mt-1.5 font-mono text-mono-md break-all text-on-surface">{saveDir}</p>
+          <div className="mt-1.5 flex min-w-0 items-center gap-gutter-md">
+            <p className="min-w-0 flex-1 truncate font-mono text-mono-md text-on-surface" title={saveDir}>
+              {saveDir}
+            </p>
+            <SecondaryButton
+              className="shrink-0 px-gutter-md py-1.5"
+              disabled={changingDir}
+              onClick={() => void handleChangeDir()}
+            >
+              <FolderOpen size={14} /> {changingDir ? "Salvando…" : "Alterar Pasta"}
+            </SecondaryButton>
+          </div>
           <p className="mt-1 text-body-sm text-on-surface-variant">
             Monitoramento {game.auto_cloud_save ? "ativo" : "pausado para este jogo"} • Última
             sincronização local:{" "}
@@ -742,8 +805,7 @@ function CloudSavesModal({ game, onClose }: { game: LibraryGame; onClose: () => 
         )}
         {error && (
           <p className="rounded-control border border-error/40 bg-error/10 px-gutter-lg py-gutter-md text-body-md text-error">
-            Não foi possível carregar os saves: {error} (verifique se você está conectado em
-            Configurações.)
+            Não foi possível carregar os saves: {error}
           </p>
         )}
 

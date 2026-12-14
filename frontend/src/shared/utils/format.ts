@@ -134,8 +134,59 @@ export function resetMainScroll(): void {
   window.scrollTo(0, 0);
 }
 
-/** Erros do backend podem vir como string ou Error — normaliza para string. */
+/** True quando o erro cru indica 404/NOT_FOUND (ex.: lista vazia no servidor antigo). */
+export function isNotFoundError(error: unknown): boolean {
+  const raw = error instanceof Error ? error.message : String(error);
+  return /404|not[_\s-]*found|não encontrado/i.test(raw);
+}
+
+/**
+ * Mensagem amigável para exibição: NUNCA devolve strings internas cruas
+ * do Go (prefixos `serverclient:`, `sources:`, códigos `NOT_FOUND
+ * (HTTP 404):`, etc.). Erros conhecidos viram frases curtas em PT-BR;
+ * o fallback limpa prefixos técnicos de pacote antes de mostrar.
+ */
 export function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
+  const raw = (error instanceof Error ? error.message : String(error)).trim();
+  if (!raw) return "Algo deu errado. Tente novamente.";
+
+  if (/401|unauthori[sz]ed|forbidden|sessão expirada|session expired|n[aã]o autenticado|token.*(expir|inv[aá]lid)|credenciais inv[aá]lidas/i.test(raw)) {
+    return "Sua sessão expirou. Faça login novamente.";
+  }
+  if (/connection refused|no such host|timeout|timed out|econnrefused|enotfound|network|offline|tls handshake|failed to fetch|load failed|sem conex[aã]o/i.test(raw)) {
+    return "Não foi possível conectar ao servidor. Verifique sua internet.";
+  }
+  if (/502|503|500|bad gateway|service unavailable|internal_error|indispon[ií]vel/i.test(raw)) {
+    return "O servidor está temporariamente indisponível. Tente novamente em instantes.";
+  }
+  if (/404|not[_\s-]*found|n[aã]o encontrado/i.test(raw)) {
+    return "Recurso não encontrado no servidor.";
+  }
+
+  let msg = raw;
+  // Frase obsoleta que alguns textos antigos ainda anexam.
+  msg = msg.replace(/\s*\(verifique se você está conectado em Configurações\.\)/gi, " ");
+  // "(HTTP 404)" e similares, com ou sem ":" em seguida.
+  msg = msg.replace(/\s*\(HTTP\s*\d{3}\)\s*:?/gi, " ");
+  // Prefixos técnicos repetidos: "serverclient: NOT_FOUND: sources: ...".
+  for (let i = 0; i < 4; i++) {
+    const trimmed = msg.trim();
+    const next = trimmed
+      .replace(/^[A-Z][A-Z0-9_]*\s*:\s*/, "")
+      .replace(/^[a-z][a-z0-9_]*:\s*/, "");
+    if (next === trimmed) {
+      msg = trimmed;
+      break;
+    }
+    msg = next;
+  }
+  msg = msg
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/\s+HTTP\s*\d{3}\s*$/i, "")
+    .replace(/[\s:]+$/, "");
+  if (!msg) return "Algo deu errado. Tente novamente.";
+  if (msg.length > 240) msg = `${msg.slice(0, 237)}…`;
+  const first = msg.charAt(0);
+  return first === first.toLowerCase() ? first.toUpperCase() + msg.slice(1) : msg;
 }

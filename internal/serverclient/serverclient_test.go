@@ -242,6 +242,39 @@ func TestApiErrorParsing(t *testing.T) {
 	}
 }
 
+// Lista de snapshots vazia é estado normal: 200 vazio do servidor atual
+// e 404 de servidores antigos viram lista vazia sem erro.
+func TestGetGameSnapshotsEmptyIsNotError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/saves/{appId}", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/saves/999" {
+			writeErr(w, 404, "NOT_FOUND", "nenhum snapshot")
+			return
+		}
+		writeJSON(t, w, 200, map[string]any{
+			"steam_app_id":   42,
+			"save_paths_win": []string{},
+			"snapshots":      []string{},
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	client := serverclient.New(srv.URL, nil)
+	ctx := context.Background()
+
+	res, err := client.GetGameSnapshots(ctx, 42)
+	if err != nil || res == nil || len(res.Snapshots) != 0 {
+		t.Fatalf("200 vazio: res=%+v err=%v", res, err)
+	}
+	res, err = client.GetGameSnapshots(ctx, 999)
+	if err != nil || res == nil || res.SteamAppID != 999 || len(res.Snapshots) != 0 {
+		t.Fatalf("404 antigo pupado como vazio: res=%+v err=%v", res, err)
+	}
+	if res.Snapshots == nil {
+		t.Error("snapshots deveria ser slice não-nulo (JSON [])")
+	}
+}
+
 func TestResolveTitlesValidatesBatchBeforeRequest(t *testing.T) {
 	var hits atomic.Int32
 	mux := http.NewServeMux()

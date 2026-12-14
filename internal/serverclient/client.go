@@ -712,11 +712,20 @@ func (c *Client) GetSavesOverview(ctx context.Context) (*SavesOverview, error) {
 }
 
 // GetGameSnapshots chama GET /api/v1/saves/{appId} (autenticado).
+// Jogo sem snapshots ainda é uma lista vazia válida: um 404 de
+// servidores antigos (pré-fix) também vira lista vazia aqui, para a UI
+// nunca mostrar erro técnico por estado vazio normal.
 func (c *Client) GetGameSnapshots(ctx context.Context, appID int64) (*GameSnapshotsResponse, error) {
 	var out GameSnapshotsResponse
 	path := fmt.Sprintf("/api/v1/saves/%d", appID)
 	if err := c.do(ctx, http.MethodGet, path, true, nil, &out); err != nil {
+		if IsNotFound(err) {
+			return &GameSnapshotsResponse{SteamAppID: appID, Snapshots: []SaveSnapshot{}}, nil
+		}
 		return nil, err
+	}
+	if out.Snapshots == nil {
+		out.Snapshots = []SaveSnapshot{}
 	}
 	return &out, nil
 }

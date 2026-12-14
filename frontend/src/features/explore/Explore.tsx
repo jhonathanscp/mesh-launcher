@@ -44,6 +44,7 @@ import {
   formatBytes,
   formatDate,
   formatDateTime,
+  isNotFoundError,
   parseStringArray,
   resetMainScroll,
   shortHash,
@@ -758,7 +759,12 @@ function SaveConfigModal({
       setSnapshots(await listGameCloudSaves(game.steam_app_id));
       setSnapError(null);
     } catch (err) {
-      setSnapError(errorMessage(err));
+      if (isNotFoundError(err)) {
+        setSnapshots({ steam_app_id: game.steam_app_id, save_paths_win: [], snapshots: [] });
+        setSnapError(null);
+      } else {
+        setSnapError(errorMessage(err));
+      }
     }
   }, [game.steam_app_id]);
 

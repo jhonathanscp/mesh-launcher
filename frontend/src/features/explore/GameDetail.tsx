@@ -284,7 +284,7 @@ export function GameDetail({
                 </span>
               )}
             </div>
-            <h1 className="text-display-lg font-bold text-on-background">{gameName}</h1>
+            <h1 className="text-shadow-hero text-display-lg font-bold text-on-background">{gameName}</h1>
             {catalog?.description && (
               <p className="mt-gutter-sm line-clamp-3 max-w-prose text-body-md text-on-surface/85">
                 {catalog.description}

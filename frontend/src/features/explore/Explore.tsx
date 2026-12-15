@@ -198,8 +198,8 @@ export function Explore({
             alt={featured.name}
             className="h-full w-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-r from-background via-background/85 to-transparent" />
-          <div className="absolute inset-0 bg-gradient-to-t from-background/90 via-transparent to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-r from-canvas via-canvas/75 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-canvas/95 via-canvas/45 to-transparent" />
           <div className="absolute inset-y-0 left-0 flex max-w-xl flex-col justify-end gap-gutter-md p-section">
             <div className="flex flex-wrap gap-gutter-sm">
               {featured.genres.slice(0, 3).map((item) => (
@@ -213,7 +213,7 @@ export function Explore({
                 </span>
               )}
             </div>
-            <h2 className="text-display-lg font-bold text-on-background">{featured.name}</h2>
+            <h2 className="text-shadow-hero text-display-lg font-bold text-on-background">{featured.name}</h2>
             <div>
               <PrimaryButton onClick={() => openGame(featured)}>
                 <Download size={17} /> Ver Opções de Download
@@ -287,7 +287,7 @@ export function Explore({
                 <div className="relative aspect-[2/3] w-full bg-surface-elevated">
                   <CoverImage src={game.cover_url} title={game.name} />
                   {game.active_sources > 0 && (
-                    <span className="absolute top-2.5 right-2.5 rounded-sm border border-mesh-border bg-background/85 px-2 py-0.5 font-mono text-mono-sm text-secondary-soft tabular-nums backdrop-blur-md">
+                    <span className="absolute top-2.5 right-2.5 rounded-sm border border-mesh-border bg-canvas/85 px-2 py-0.5 font-mono text-mono-sm text-secondary-soft tabular-nums backdrop-blur-md">
                       {game.active_sources} {game.active_sources === 1 ? "fonte" : "fontes"}
                     </span>
                   )}

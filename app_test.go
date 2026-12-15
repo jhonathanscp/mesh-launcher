@@ -534,7 +534,7 @@ func TestAppSyncCatalogExploreAndOnDemandDetails(t *testing.T) {
 	}
 
 	// Explorar: popularidade DESC (777 antes de 555), sem fontes ativas ainda.
-	page, err := app.GetExploreGames("", "", false, 24, 0)
+	page, err := app.GetExploreGames("", "", false, "", "", 0, 0, false, "popular", 24, 0)
 	if err != nil || page.Total != 2 || len(page.Items) != 2 || page.Items[0].SteamAppID != 777 {
 		t.Fatalf("GetExploreGames = %+v err=%v", page, err)
 	}

@@ -411,6 +411,24 @@ export namespace repository {
 		    return a;
 		}
 	}
+	export class ExploreSourceOption {
+	    id: string;
+	    name: string;
+	    slug: string;
+	    game_count: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExploreSourceOption(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.slug = source["slug"];
+	        this.game_count = source["game_count"];
+	    }
+	}
 	export class GameDetail {
 	    steam_app_id: number;
 	    catalog?: CatalogGame;

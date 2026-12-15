@@ -75,6 +75,11 @@ export default function App() {
   const [exploreSearch, setExploreSearch] = useState("");
   const [exploreGenre, setExploreGenre] = useState("Todos");
   const [exploreOnlyWithSources, setExploreOnlyWithSources] = useState(false);
+  const [exploreSourceId, setExploreSourceId] = useState("");
+  const [exploreProtocol, setExploreProtocol] = useState("");
+  const [exploreYearRange, setExploreYearRange] = useState("");
+  const [exploreOnlyCloudSave, setExploreOnlyCloudSave] = useState(false);
+  const [exploreSortBy, setExploreSortBy] = useState("popular");
   // Metadados locais do card da Biblioteca: título/capa reaproveitados no
   // painel de detalhes quando o cache do catálogo está incompleto.
   const [librarySelected, setLibrarySelected] = useState<{
@@ -257,6 +262,39 @@ export default function App() {
     setExploreOnlyWithSources(value);
     setExplorePage(0);
   }, []);
+  const handleExploreSourceChange = useCallback((value: string) => {
+    setExploreSourceId(value);
+    // Fonte específica escolhida implica somente jogos com fontes ativas.
+    if (value !== "") setExploreOnlyWithSources(true);
+    setExplorePage(0);
+  }, []);
+  const handleExploreProtocolChange = useCallback((value: string) => {
+    setExploreProtocol(value);
+    setExplorePage(0);
+  }, []);
+  const handleExploreYearRangeChange = useCallback((value: string) => {
+    setExploreYearRange(value);
+    setExplorePage(0);
+  }, []);
+  const handleExploreOnlyCloudSaveChange = useCallback((value: boolean) => {
+    setExploreOnlyCloudSave(value);
+    setExplorePage(0);
+  }, []);
+  const handleExploreSortByChange = useCallback((value: string) => {
+    setExploreSortBy(value);
+    setExplorePage(0);
+  }, []);
+  const handleResetExploreFilters = useCallback(() => {
+    setExploreSearch("");
+    setExploreGenre("Todos");
+    setExploreOnlyWithSources(false);
+    setExploreSourceId("");
+    setExploreProtocol("");
+    setExploreYearRange("");
+    setExploreOnlyCloudSave(false);
+    setExploreSortBy("popular");
+    setExplorePage(0);
+  }, []);
   const goToLibraryFromDetail = useCallback(() => {
     setExploreSelectedAppId(null);
     setLibrarySelected(null);
@@ -322,6 +360,17 @@ export default function App() {
                 onSearchChange={handleExploreSearchChange}
                 onGenreChange={handleExploreGenreChange}
                 onOnlyWithSourcesChange={handleExploreOnlyWithSourcesChange}
+                sourceId={exploreSourceId}
+                protocol={exploreProtocol}
+                yearRange={exploreYearRange}
+                onlyCloudSave={exploreOnlyCloudSave}
+                sortBy={exploreSortBy}
+                onSourceChange={handleExploreSourceChange}
+                onProtocolChange={handleExploreProtocolChange}
+                onYearRangeChange={handleExploreYearRangeChange}
+                onOnlyCloudSaveChange={handleExploreOnlyCloudSaveChange}
+                onSortByChange={handleExploreSortByChange}
+                onResetFilters={handleResetExploreFilters}
                 onPageChange={setExplorePage}
                 onOpenGame={setExploreSelectedAppId}
               />

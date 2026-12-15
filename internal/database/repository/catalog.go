@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"unicode"
 )
@@ -317,6 +318,69 @@ func (r *CatalogRepository) UpdateCatalogDetails(ctx context.Context, steamAppID
 	return requireAffected(res)
 }
 
+// exploreOrderBy devolve a cláusula ORDER BY (estática) do sort selecionado;
+// valores desconhecidos caem para "popular".
+func exploreOrderBy(sortBy string) string {
+	switch sortBy {
+	case "sources":
+		return "active_sources_count DESC, g.popularity_score DESC, g.title COLLATE NOCASE ASC"
+	case "recent":
+		return "g.release_year DESC, g.popularity_score DESC, g.title COLLATE NOCASE ASC"
+	case "alpha":
+		return "g.title COLLATE NOCASE ASC"
+	default: // "popular"
+		return "g.popularity_score DESC, active_sources_count DESC, " +
+			"CASE WHEN g.cover_url <> '' THEN 1 ELSE 0 END DESC, g.title COLLATE NOCASE ASC"
+	}
+}
+
+// ListActiveSourcesForExplore lista as fontes ATIVAS com a contagem de jogos
+// distintos do catálogo já vinculados a elas (dropdown de Fonte do Explorar).
+func (r *CatalogRepository) ListActiveSourcesForExplore(ctx context.Context) ([]ExploreSourceOption, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT s.id, s.name, COUNT(DISTINCT si.steam_app_id)
+		FROM sources s
+		LEFT JOIN source_items si ON si.source_id = s.id AND si.steam_app_id IS NOT NULL
+		WHERE s.enabled = 1
+		GROUP BY s.id, s.name
+		ORDER BY s.name COLLATE NOCASE ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("repository: listar fontes do explorar: %w", err)
+	}
+	defer rows.Close()
+	out := []ExploreSourceOption{}
+	for rows.Next() {
+		var opt ExploreSourceOption
+		if err := rows.Scan(&opt.ID, &opt.Name, &opt.GameCount); err != nil {
+			return nil, err
+		}
+		opt.Slug = exploreSourceSlug(opt.Name)
+		out = append(out, opt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func exploreSourceSlug(name string) string {
+	var b strings.Builder
+	lastDash := true // evita hífen inicial/duplicado
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			b.WriteRune(r)
+			lastDash = false
+		default:
+			if !lastDash {
+				b.WriteRune('-')
+				lastDash = true
+			}
+		}
+	}
+	return strings.TrimSuffix(b.String(), "-")
+}
+
 // ListExplore consulta o Explorar unificado: 100% catalog_cache, ordenado
 // por popularidade, com busca FTS5, filtro de gênero, filtro "somente com
 // fontes ativas" e contagem de fontes ATIVAS por jogo.
@@ -354,6 +418,63 @@ func (r *CatalogRepository) ListExplore(ctx context.Context, q ExploreQuery) (Ex
 			JOIN sources s ON s.id = si.source_id
 			WHERE si.steam_app_id = g.steam_app_id AND s.enabled = 1)`)
 	}
+	// Fonte + protocolo combinados exigem o MESMO item (daquela fonte, com
+	// URI daquele protocolo); sozinhos, cada um tem seu próprio EXISTS.
+	protocolLike := ""
+	switch q.Protocol {
+	case "torrent":
+		protocolLike = "si.uris_json LIKE ?"
+	case "http":
+		protocolLike = "(si.uris_json LIKE ? OR si.uris_json LIKE ?)"
+	}
+	if q.SourceID != "" && protocolLike != "" {
+		where = append(where, `EXISTS (
+			SELECT 1 FROM source_items si
+			JOIN sources s ON s.id = si.source_id
+			WHERE si.steam_app_id = g.steam_app_id AND s.enabled = 1 AND si.source_id = ?
+			AND `+protocolLike+`)`)
+		args = append(args, q.SourceID)
+		if q.Protocol == "http" {
+			args = append(args, "%https://%", "%http://%")
+		} else {
+			args = append(args, "%magnet:%")
+		}
+	} else {
+		if q.SourceID != "" {
+			where = append(where, `EXISTS (
+				SELECT 1 FROM source_items si
+				JOIN sources s ON s.id = si.source_id
+				WHERE si.steam_app_id = g.steam_app_id AND s.enabled = 1 AND si.source_id = ?)`)
+			args = append(args, q.SourceID)
+		}
+		if protocolLike != "" {
+			where = append(where, `EXISTS (
+				SELECT 1 FROM source_items si
+				JOIN sources s ON s.id = si.source_id
+				WHERE si.steam_app_id = g.steam_app_id AND s.enabled = 1
+				AND `+protocolLike+`)`)
+			if q.Protocol == "http" {
+				args = append(args, "%https://%", "%http://%")
+			} else {
+				args = append(args, "%magnet:%")
+			}
+		}
+	}
+	if q.YearFrom > 0 {
+		where = append(where, "g.release_year >= ?")
+		args = append(args, q.YearFrom)
+	}
+	if q.YearTo > 0 {
+		where = append(where, "g.release_year <= ?")
+		args = append(args, q.YearTo)
+	}
+	if q.OnlyCloudSave {
+		col := "save_paths_linux_json"
+		if runtime.GOOS == "windows" {
+			col = "save_paths_win_json"
+		}
+		where = append(where, "g."+col+" <> '' AND g."+col+" <> '[]'")
+	}
 	whereSQL := strings.Join(where, " AND ")
 
 	var total int
@@ -362,16 +483,15 @@ func (r *CatalogRepository) ListExplore(ctx context.Context, q ExploreQuery) (Ex
 		return ExplorePage{}, fmt.Errorf("repository: contar explorar: %w", err)
 	}
 
-	// Ordenação:
-	// - sem busca: popularidade real primeiro, depois fontes ativas e
-	//   capa válida (nunca alfabético puro com score zerado empatado);
-	// - com busca: faixa exato (normalized_name = termo) > faixa prefixo
-	//   (normalized_name LIKE termo%) > frase/FTS; dentro de cada faixa,
-	//   popularidade DESC, fontes ativas DESC, BM25 ASC, nome ASC.
-	orderSQL := `ORDER BY g.popularity_score DESC, active_sources_count DESC,
-		CASE WHEN g.cover_url <> '' THEN 1 ELSE 0 END DESC, g.title COLLATE NOCASE ASC`
+	// Ordenação por sort_by (cláusulas estáticas, sem interpolação de input):
+	// - "popular" (padrão): popularidade, fontes ativas, capa válida, nome;
+	// - demais valores têm sua própria ordem (ver exploreOrderBy);
+	// - com busca textual E sort padrão: faixa exato (normalized_name = termo)
+	//   > faixa prefixo (normalized_name LIKE termo%) > frase/FTS; dentro de
+	//   cada faixa, popularidade DESC, fontes ativas DESC, BM25 ASC, nome ASC.
+	orderSQL := "ORDER BY " + exploreOrderBy(q.SortBy)
 	var orderArgs []any
-	if strings.TrimSpace(q.Query) != "" && joinFTS != "" {
+	if strings.TrimSpace(q.Query) != "" && joinFTS != "" && (q.SortBy == "" || q.SortBy == "popular") {
 		norm := normalizeKey(q.Query)
 		orderSQL = `ORDER BY
 			CASE WHEN g.normalized_name = ? THEN 0

@@ -28,7 +28,9 @@ export function GetConfig():Promise<config.Config>;
 
 export function GetCurrentUser():Promise<serverclient.User>;
 
-export function GetExploreGames(arg1:string,arg2:string,arg3:boolean,arg4:number,arg5:number):Promise<repository.ExplorePage>;
+export function GetExploreGames(arg1:string,arg2:string,arg3:boolean,arg4:string,arg5:string,arg6:number,arg7:number,arg8:boolean,arg9:string,arg10:number,arg11:number):Promise<repository.ExplorePage>;
+
+export function GetExploreSources():Promise<Array<repository.ExploreSourceOption>>;
 
 export function GetRunningGameAppID():Promise<number>;
 

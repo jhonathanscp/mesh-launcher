@@ -551,9 +551,17 @@ func (a *App) SyncCatalog() (int, error) {
 }
 
 // GetExploreGames lista a página do Explorar unificado a partir do
-// catalog_cache local (popularidade DESC), com busca FTS5, gênero e
-// filtro "somente com fontes ativas".
-func (a *App) GetExploreGames(query, genre string, onlyWithSources bool, limit, offset int) (repository.ExplorePage, error) {
+// catalog_cache local, com busca FTS5, gênero, fonte, protocolo, faixa de
+// ano, cloud save, ordenação e filtro "somente com fontes ativas".
+func (a *App) GetExploreGames(
+	query, genre string,
+	onlyWithSources bool,
+	sourceID, protocol string,
+	yearFrom, yearTo int,
+	onlyCloudSave bool,
+	sortBy string,
+	limit, offset int,
+) (repository.ExplorePage, error) {
 	if a.catalog == nil {
 		return repository.ExplorePage{}, fmt.Errorf("mesh-launcher: catálogo não inicializado")
 	}
@@ -564,9 +572,24 @@ func (a *App) GetExploreGames(query, genre string, onlyWithSources bool, limit, 
 		Query:           query,
 		Genre:           genre,
 		OnlyWithSources: onlyWithSources,
+		SourceID:        strings.TrimSpace(sourceID),
+		Protocol:        strings.TrimSpace(protocol),
+		YearFrom:        yearFrom,
+		YearTo:          yearTo,
+		OnlyCloudSave:   onlyCloudSave,
+		SortBy:          strings.TrimSpace(sortBy),
 		Limit:           limit,
 		Offset:          offset,
 	})
+}
+
+// GetExploreSources lista as fontes ATIVAS (nome/slug + jogos vinculados)
+// para popular o seletor de Fonte do Explorar.
+func (a *App) GetExploreSources() ([]repository.ExploreSourceOption, error) {
+	if a.catalog == nil {
+		return nil, fmt.Errorf("mesh-launcher: catálogo não inicializado")
+	}
+	return a.catalog.ListActiveSourcesForExplore(a.appCtx())
 }
 
 // SyncAllSources executa o fluxo Catalog-First completo (single-flight):
@@ -1460,11 +1483,11 @@ const currentVersion = "1.0.0"
 
 // LauncherUpdate resume o resultado da verificação de atualização.
 type LauncherUpdate struct {
-	Available      bool                        `json:"available"`
-	CurrentVersion string                      `json:"current_version"`
-	LatestVersion  string                      `json:"latest_version"`
-	Tag            string                      `json:"tag"`
-	URL            string                      `json:"url,omitempty"`
+	Available      bool                          `json:"available"`
+	CurrentVersion string                        `json:"current_version"`
+	LatestVersion  string                        `json:"latest_version"`
+	Tag            string                        `json:"tag"`
+	URL            string                        `json:"url,omitempty"`
 	Changelog      []serverclient.ChangelogEntry `json:"changelog,omitempty"`
 }
 

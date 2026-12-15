@@ -138,6 +138,14 @@ export interface ExplorePage {
   offset: number;
 }
 
+/** Fonte ativa para o seletor de Fonte do Explorar. */
+export interface ExploreSourceOption {
+  id: string;
+  name: string;
+  slug: string;
+  game_count: number;
+}
+
 /** Payload de catalog:sync-started|finished. */
 export interface CatalogSyncEvent {
   phase: string;
@@ -294,9 +302,16 @@ interface WailsAppBindings {
     query: string,
     genre: string,
     onlyWithSources: boolean,
+    sourceID: string,
+    protocol: string,
+    yearFrom: number,
+    yearTo: number,
+    onlyCloudSave: boolean,
+    sortBy: string,
     limit: number,
     offset: number,
   ): Promise<ExplorePage>;
+  GetExploreSources(): Promise<ExploreSourceOption[]>;
   ListServerMirrors(): Promise<ServerMirror[]>;
   SetServerMirrorEnabled(
     slug: string,
@@ -481,10 +496,32 @@ export async function getExploreGames(
   query: string,
   genre: string,
   onlyWithSources: boolean,
+  sourceID: string,
+  protocol: string,
+  yearFrom: number,
+  yearTo: number,
+  onlyCloudSave: boolean,
+  sortBy: string,
   limit: number,
   offset: number,
 ): Promise<ExplorePage> {
-  return getBindings().GetExploreGames(query, genre, onlyWithSources, limit, offset);
+  return getBindings().GetExploreGames(
+    query,
+    genre,
+    onlyWithSources,
+    sourceID,
+    protocol,
+    yearFrom,
+    yearTo,
+    onlyCloudSave,
+    sortBy,
+    limit,
+    offset,
+  );
+}
+
+export async function getExploreSources(): Promise<ExploreSourceOption[]> {
+  return getBindings().GetExploreSources();
 }
 
 export async function listServerMirrors(): Promise<ServerMirror[]> {

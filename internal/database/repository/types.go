@@ -89,8 +89,28 @@ type ExploreQuery struct {
 	Query           string
 	Genre           string // "" = todos
 	OnlyWithSources bool   // somente jogos com >=1 fonte ativa vinculada
-	Limit           int
-	Offset          int
+	// SourceID filtra jogos com item vinculado NESSA fonte (enabled=1).
+	SourceID string
+	// Protocol filtra por tipo de URI das opções ativas: "" | "torrent" | "http".
+	Protocol string
+	// YearFrom/YearTo filtram por release_year (0 = sem limite).
+	YearFrom int
+	YearTo   int
+	// OnlyCloudSave: somente jogos com save_paths não-vazio no SO atual.
+	OnlyCloudSave bool
+	// SortBy: "popular" (padrão) | "sources" | "recent" | "alpha".
+	SortBy string
+	Limit  int
+	Offset int
+}
+
+// ExploreSourceOption é uma fonte ativa para o seletor do Explorar, com a
+// contagem de jogos distintos do catálogo já vinculados a ela.
+type ExploreSourceOption struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Slug      string `json:"slug"`
+	GameCount int    `json:"game_count"`
 }
 
 // ExplorePage é uma página do Explorar com o total para paginação.

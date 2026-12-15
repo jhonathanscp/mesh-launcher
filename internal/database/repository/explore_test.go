@@ -77,6 +77,164 @@ func TestListExplorePaginationGenrePopularityAndSourcesFilter(t *testing.T) {
 	}
 }
 
+func exploreIDs(items []repository.ExploreGame) []int64 {
+	ids := make([]int64, 0, len(items))
+	for _, g := range items {
+		ids = append(ids, g.SteamAppID)
+	}
+	return ids
+}
+
+func equalIDs(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func intp64(v int64) *int64 { return &v }
+
+// Cenário dos filtros combináveis: 4 jogos (anos/popularidades distintos),
+// fontes A/B ativas e C desativada; itens com magnet e http misturados.
+func seedExploreFilters(t *testing.T, ctx context.Context, catalog *repository.CatalogRepository, sources *repository.SourcesRepository) (a, b, c string) {
+	t.Helper()
+	paths := `["%APPDATA%/Save"]`
+	seedExplore(t, ctx, catalog, []repository.CatalogGame{
+		{SteamAppID: 100, Title: "Alpha Game", Slug: "alpha-game", NormalizedName: "alpha game", GenresJSON: `["RPG"]`, PopularityScore: 5, ReleaseYear: intp64(2024), SavePathsWinJSON: paths, SavePathsLinuxJSON: paths},
+		{SteamAppID: 200, Title: "Beta Tactics", Slug: "beta-tactics", NormalizedName: "beta tactics", GenresJSON: `["Estratégia"]`, PopularityScore: 50, ReleaseYear: intp64(2020)},
+		{SteamAppID: 300, Title: "Gamma Quest", Slug: "gamma-quest", NormalizedName: "gamma quest", GenresJSON: `["RPG"]`, PopularityScore: 20, ReleaseYear: intp64(2016), SavePathsWinJSON: paths, SavePathsLinuxJSON: paths},
+		{SteamAppID: 400, Title: "Delta Force", Slug: "delta-force", NormalizedName: "delta force", GenresJSON: `["Ação"]`, PopularityScore: 80, ReleaseYear: intp64(1999)},
+	})
+	mkSource := func(name string, enabled bool) string {
+		src := &repository.Source{Name: name, URL: "https://example.invalid/" + name + ".json", Enabled: enabled}
+		if err := sources.Create(ctx, src); err != nil {
+			t.Fatal(err)
+		}
+		return src.ID
+	}
+	a = mkSource("AlphaSrc", true)
+	b = mkSource("BetaSrc", true)
+	c = mkSource("OffSrc", false)
+
+	link := func(sourceID string, appID int64, normalized, uri string) {
+		if err := sources.UpsertItems(ctx, sourceID, []repository.SourceItem{
+			{RawTitle: normalized + " [repack]", NormalizedTitle: normalized, URIsJSON: `["` + uri + `"]`},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sources.SetAppIDByNormalizedTitle(ctx, normalized, appID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link(a, 100, "alpha game", "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	link(a, 300, "gamma quest", "https://example.invalid/gamma.zip")
+	link(b, 300, "gamma quest", "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	link(b, 200, "beta tactics", "https://example.invalid/beta.zip")
+	link(c, 400, "delta force", "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc")
+	return a, b, c
+}
+
+func TestListExploreSourceProtocolYearCloudFilters(t *testing.T) {
+	db, ctx := openDB(t)
+	defer db.Close()
+	sources := repository.NewSources(db)
+	catalog := repository.NewCatalog(db)
+	srcA, srcB, srcC := seedExploreFilters(t, ctx, catalog, sources)
+
+	cases := []struct {
+		name  string
+		query repository.ExploreQuery
+		want  []int64
+	}{
+		{"fonte A", repository.ExploreQuery{SourceID: srcA}, []int64{300, 100}},
+		{"fonte B", repository.ExploreQuery{SourceID: srcB}, []int64{200, 300}},
+		{"fonte desativada não casa", repository.ExploreQuery{SourceID: srcC}, nil},
+		{"protocolo torrent", repository.ExploreQuery{Protocol: "torrent"}, []int64{300, 100}},
+		{"protocolo http", repository.ExploreQuery{Protocol: "http"}, []int64{200, 300}},
+		{"ano 2024-2026", repository.ExploreQuery{YearFrom: 2024, YearTo: 2026}, []int64{100}},
+		{"ano 2020-2023", repository.ExploreQuery{YearFrom: 2020, YearTo: 2023}, []int64{200}},
+		{"ano 2015-2019", repository.ExploreQuery{YearFrom: 2015, YearTo: 2019}, []int64{300}},
+		{"clássicos 1-2014", repository.ExploreQuery{YearFrom: 1, YearTo: 2014}, []int64{400}},
+		{"somente cloud save", repository.ExploreQuery{OnlyCloudSave: true}, []int64{300, 100}},
+		{"fonte B + http", repository.ExploreQuery{SourceID: srcB, Protocol: "http"}, []int64{200}},
+		{"fonte B + torrent", repository.ExploreQuery{SourceID: srcB, Protocol: "torrent"}, []int64{300}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.query.Limit = 24
+			page, err := catalog.ListExplore(ctx, tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := exploreIDs(page.Items); !equalIDs(got, tc.want) {
+				t.Errorf("ids = %v, want %v", got, tc.want)
+			}
+			if int64(page.Total) != int64(len(tc.want)) {
+				t.Errorf("total = %d, want %d", page.Total, len(tc.want))
+			}
+		})
+	}
+}
+
+func TestListExploreSortOrders(t *testing.T) {
+	db, ctx := openDB(t)
+	defer db.Close()
+	sources := repository.NewSources(db)
+	catalog := repository.NewCatalog(db)
+	seedExploreFilters(t, ctx, catalog, sources)
+
+	cases := []struct {
+		name   string
+		sortBy string
+		want   []int64
+	}{
+		{"popular (padrão)", "popular", []int64{400, 200, 300, 100}},
+		{"popular vazio cai no padrão", "", []int64{400, 200, 300, 100}},
+		{"sources", "sources", []int64{300, 200, 100, 400}}, // 400 só tem fonte desativada (0 ativas → último)
+		{"recent", "recent", []int64{100, 200, 300, 400}},
+		{"alpha", "alpha", []int64{100, 200, 400, 300}},
+		{"desconhecido cai no popular", "xyz", []int64{400, 200, 300, 100}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page, err := catalog.ListExplore(ctx, repository.ExploreQuery{SortBy: tc.sortBy, Limit: 24})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := exploreIDs(page.Items); !equalIDs(got, tc.want) {
+				t.Errorf("ordem = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestListActiveSourcesForExplore(t *testing.T) {
+	db, ctx := openDB(t)
+	defer db.Close()
+	sources := repository.NewSources(db)
+	catalog := repository.NewCatalog(db)
+	seedExploreFilters(t, ctx, catalog, sources)
+
+	opts, err := catalog.ListActiveSourcesForExplore(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opts) != 2 {
+		t.Fatalf("fontes ativas = %+v, want 2 (desativada fora)", opts)
+	}
+	if opts[0].Name != "AlphaSrc" || opts[0].Slug != "alphasrc" || opts[0].GameCount != 2 {
+		t.Errorf("opts[0] = %+v, want AlphaSrc/alphasrc/2 jogos", opts[0])
+	}
+	if opts[1].Name != "BetaSrc" || opts[1].GameCount != 2 {
+		t.Errorf("opts[1] = %+v, want BetaSrc/2 jogos", opts[1])
+	}
+}
+
 func TestDisabledSourceHidesOptionsButKeepsItems(t *testing.T) {
 	db, ctx := openDB(t)
 	defer db.Close()

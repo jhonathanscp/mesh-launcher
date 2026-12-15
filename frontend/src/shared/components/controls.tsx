@@ -1,4 +1,5 @@
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
+import { Check, ChevronDown } from "lucide-react";
 
 /** Botão primário roxo (#5B21B6 → hover #6D28D9). */
 export function PrimaryButton({
@@ -97,6 +98,103 @@ export function Switch({ checked, onChange, label, disabled }: SwitchProps) {
         }`}
       />
     </button>
+  );
+}
+
+export interface DropdownOption {
+  value: string;
+  label: string;
+}
+
+interface DropdownSelectProps {
+  value: string;
+  onChange: (value: string) => void;
+  options: DropdownOption[];
+  ariaLabel: string;
+  className?: string;
+}
+
+/**
+ * Seletor customizado no tema Mesh (substitui o <select> nativo do SO, cujo
+ * popup foge do tema). Painel escuro com entrada suave, fecha no clique fora
+ * e no Esc, check no item selecionado.
+ */
+export function DropdownSelect({ value, onChange, options, ariaLabel, className = "" }: DropdownSelectProps) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const selected = options.find((option) => option.value === value) ?? options[0];
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onPointerDown = (event: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <div ref={rootRef} className={`relative shrink-0 ${className}`}>
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        onClick={() => setOpen((prev) => !prev)}
+        className={`flex items-center justify-between gap-gutter-sm whitespace-nowrap rounded-control border bg-surface-variant px-gutter-md py-2 text-label-lg font-semibold transition-colors ${
+          open
+            ? "border-secondary text-on-surface"
+            : "border-mesh-border text-on-surface-variant hover:text-on-surface"
+        }`}
+      >
+        <span>{selected?.label ?? ""}</span>
+        <ChevronDown
+          size={16}
+          className={`shrink-0 transition-transform duration-150 ${open ? "rotate-180" : ""}`}
+          aria-hidden="true"
+        />
+      </button>
+      {open && (
+        <div
+          role="listbox"
+          aria-label={ariaLabel}
+          className="animate-dropdown-enter absolute top-full left-0 z-50 mt-1.5 flex max-h-72 w-max min-w-full max-w-sm flex-col gap-0.5 overflow-y-auto rounded-md border border-mesh-border bg-surface p-1 shadow-2xl"
+        >
+          {options.map((option) => {
+            const isSelected = option.value === value;
+            return (
+              <button
+                key={option.value || "__empty"}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                onClick={() => {
+                  onChange(option.value);
+                  setOpen(false);
+                }}
+                className={`flex items-center justify-between gap-gutter-lg whitespace-nowrap rounded-sm px-gutter-md py-2 text-left text-body-md transition-colors ${
+                  isSelected
+                    ? "bg-primary/25 font-semibold text-secondary-soft"
+                    : "text-on-surface-variant hover:bg-primary/15 hover:text-on-surface"
+                }`}
+              >
+                <span>{option.label}</span>
+                {isSelected && <Check size={15} className="shrink-0" aria-hidden="true" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }
 

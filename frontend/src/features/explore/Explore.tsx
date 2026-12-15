@@ -6,7 +6,7 @@ import {
   type ExploreGame,
   type ExploreSourceOption,
 } from "../../shared/wails";
-import { PrimaryButton, SecondaryButton, Switch } from "../../shared/components/controls";
+import { DropdownSelect, PrimaryButton, SecondaryButton, Switch } from "../../shared/components/controls";
 import { errorMessage, resetMainScroll } from "../../shared/utils/format";
 
 const GENRES = ["Todos", "RPG", "Ação", "Aventura", "Indie", "Estratégia", "Simulação", "Esportes"] as const;
@@ -37,8 +37,6 @@ const YEAR_RANGES: Record<string, [number, number]> = {
   "pre-2015": [1, 2014],
 };
 
-const selectClass =
-  "rounded-control border border-mesh-border bg-surface-variant px-gutter-md py-2 text-label-lg font-semibold text-on-surface-variant outline-none transition-colors focus:border-secondary";
 
 /** Imagem com fade-in ao carregar (opacity only — sem flash abrupto de capa). */
 function FadeImg({
@@ -267,55 +265,54 @@ export function Explore({
       </div>
 
       <div className="flex flex-wrap items-center gap-2.5" aria-label="Filtros do catálogo">
-        <select
+        <DropdownSelect
           value={sourceId}
-          onChange={(event) => onSourceChange(event.target.value)}
-          className={selectClass}
-          aria-label="Fonte"
-        >
-          <option value="">Todas as fontes</option>
-          {sourceOptions.map((option) => (
-            <option key={option.id} value={option.id}>
-              {option.name} ({numberPtBR.format(option.game_count)})
-            </option>
-          ))}
-        </select>
+          onChange={onSourceChange}
+          ariaLabel="Fonte"
+          options={[
+            { value: "", label: "Todas as fontes" },
+            ...sourceOptions.map((option) => ({
+              value: option.id,
+              label: `${option.name} (${numberPtBR.format(option.game_count)})`,
+            })),
+          ]}
+        />
 
-        <select
+        <DropdownSelect
           value={protocol}
-          onChange={(event) => onProtocolChange(event.target.value)}
-          className={selectClass}
-          aria-label="Protocolo de download"
-        >
-          <option value="">Qualquer download</option>
-          <option value="torrent">Torrent</option>
-          <option value="http">HTTP Direto</option>
-        </select>
+          onChange={onProtocolChange}
+          ariaLabel="Protocolo de download"
+          options={[
+            { value: "", label: "Qualquer download" },
+            { value: "torrent", label: "Torrent" },
+            { value: "http", label: "HTTP Direto" },
+          ]}
+        />
 
-        <select
+        <DropdownSelect
           value={yearRange}
-          onChange={(event) => onYearRangeChange(event.target.value)}
-          className={selectClass}
-          aria-label="Período de lançamento"
-        >
-          <option value="">Qualquer ano</option>
-          <option value="2024-2026">2024 – 2026</option>
-          <option value="2020-2023">2020 – 2023</option>
-          <option value="2015-2019">2015 – 2019</option>
-          <option value="pre-2015">Clássicos (&lt; 2015)</option>
-        </select>
+          onChange={onYearRangeChange}
+          ariaLabel="Período de lançamento"
+          options={[
+            { value: "", label: "Qualquer ano" },
+            { value: "2024-2026", label: "2024 – 2026" },
+            { value: "2020-2023", label: "2020 – 2023" },
+            { value: "2015-2019", label: "2015 – 2019" },
+            { value: "pre-2015", label: "Clássicos (< 2015)" },
+          ]}
+        />
 
-        <select
+        <DropdownSelect
           value={sortBy}
-          onChange={(event) => onSortByChange(event.target.value)}
-          className={selectClass}
-          aria-label="Ordenação"
-        >
-          <option value="popular">Mais populares</option>
-          <option value="sources">Mais fontes</option>
-          <option value="recent">Mais recentes</option>
-          <option value="alpha">A – Z</option>
-        </select>
+          onChange={onSortByChange}
+          ariaLabel="Ordenação"
+          options={[
+            { value: "popular", label: "Mais populares" },
+            { value: "sources", label: "Mais fontes" },
+            { value: "recent", label: "Mais recentes" },
+            { value: "alpha", label: "A – Z" },
+          ]}
+        />
 
         <button
           type="button"

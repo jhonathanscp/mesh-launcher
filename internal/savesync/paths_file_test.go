@@ -134,6 +134,43 @@ func TestCreateSaveZipAcceptsRegularFile(t *testing.T) {
 	}
 }
 
+func TestStaticFallbackTarget(t *testing.T) {
+	root := t.TempDir()
+	cases := []struct {
+		name    string
+		pattern string
+		want    string
+	}{
+		{
+			"curinga no meio + arquivo no fim",
+			filepath.Join(root, "Game", "*", "Slots", "Slot_1", "Data.sav"),
+			filepath.Join(root, "Game", "Slots", "Slot_1"),
+		},
+		{
+			"glob de arquivo no fim",
+			filepath.Join(root, "Game", "Slot_1", "*.sav"),
+			filepath.Join(root, "Game", "Slot_1"),
+		},
+		{
+			"sem curinga não deriva nada",
+			filepath.Join(root, "Game", "Slot_1"),
+			"",
+		},
+		{
+			"só curinga não deriva nada",
+			"*",
+			"",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := staticFallbackTarget(tc.pattern); got != tc.want {
+				t.Errorf("staticFallbackTarget(%q) = %q, want %q", tc.pattern, got, tc.want)
+			}
+		})
+	}
+}
+
 // Padrão sem nenhum match: erro descritivo, nunca pânico.
 func TestCreateSaveZipWildcardNoMatch(t *testing.T) {
 	slotDir, _ := seedSaveTree(t)

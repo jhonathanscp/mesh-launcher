@@ -46,15 +46,15 @@ type SyncEvent struct {
 
 // ConflictCheck é o resultado da verificação pré-jogo (modal na UI).
 type ConflictCheck struct {
-	HasConflict       bool   `json:"has_conflict"`
-	Reason            string `json:"reason,omitempty"`
-	CloudSHA256       string `json:"cloud_sha256,omitempty"`
-	LocalSHA256       string `json:"local_sha256,omitempty"`
-	LastSyncedSHA256  string `json:"last_synced_sha256,omitempty"`
-	LatestSnapshotID  string `json:"latest_snapshot_id,omitempty"`
-	LatestNote        string `json:"latest_note,omitempty"`
-	LatestCreatedAt   string `json:"latest_created_at,omitempty"`
-	SaveDir           string `json:"save_dir,omitempty"`
+	HasConflict      bool   `json:"has_conflict"`
+	Reason           string `json:"reason,omitempty"`
+	CloudSHA256      string `json:"cloud_sha256,omitempty"`
+	LocalSHA256      string `json:"local_sha256,omitempty"`
+	LastSyncedSHA256 string `json:"last_synced_sha256,omitempty"`
+	LatestSnapshotID string `json:"latest_snapshot_id,omitempty"`
+	LatestNote       string `json:"latest_note,omitempty"`
+	LatestCreatedAt  string `json:"latest_created_at,omitempty"`
+	SaveDir          string `json:"save_dir,omitempty"`
 }
 
 // Syncer orquestra Cloud Saves: resolução de pasta, backup preventivo,
@@ -130,6 +130,9 @@ func (s *Syncer) ResolveSaveDir(ctx context.Context, appID int64) (string, error
 		if len(targets) > 0 {
 			return targets[0], nil
 		}
+		if fallback := staticFallbackTarget(expanded); fallback != "" {
+			return fallback, nil
+		}
 		return expanded, nil
 	}
 
@@ -162,6 +165,18 @@ func (s *Syncer) ResolveSaveDir(ctx context.Context, appID int64) (string, error
 	}
 	if len(candidates) > 0 {
 		return candidates[0], nil
+	}
+	// Máquina limpa com padrões-curinga: expandWildcards não encontra nada
+	// quando a cadeia não existe no disco. Deriva o alvo estático do padrão
+	// do catálogo (sem os segmentos curinga) em vez de falhar — a
+	// restauração cria a árvore com MkdirAll antes de extrair.
+	for _, p := range patterns {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if fallback := staticFallbackTarget(ExpandPath(p, appID)); fallback != "" {
+			return fallback, nil
+		}
 	}
 	return "", fmt.Errorf("savesync: nenhum caminho de save conhecido para o jogo %d (vincule uma pasta customizada)", appID)
 }

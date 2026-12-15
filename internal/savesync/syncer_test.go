@@ -16,16 +16,16 @@ import (
 )
 
 type fakeCloud struct {
-	snapshots        []serverclient.SaveSnapshot
-	zipByID          map[string][]byte
-	uploads          int
-	lastNote         string
-	lastAppID        int64
-	uploadHash       string
-	libraryUpserts   int
-	libraryPlaytime  int64
-	uploadAfterLink  bool
-	linkedBeforeUp   bool
+	snapshots       []serverclient.SaveSnapshot
+	zipByID         map[string][]byte
+	uploads         int
+	lastNote        string
+	lastAppID       int64
+	uploadHash      string
+	libraryUpserts  int
+	libraryPlaytime int64
+	uploadAfterLink bool
+	linkedBeforeUp  bool
 }
 
 func (f *fakeCloud) GetGameSnapshots(_ context.Context, _ int64) (*serverclient.GameSnapshotsResponse, error) {
@@ -336,6 +336,63 @@ func TestRestoreSnapshotFromCatalogFilePathRecreatesDir(t *testing.T) {
 	}
 	if info, err := os.Stat(saveDir); err != nil || !info.IsDir() {
 		t.Fatalf("pasta %q não foi recriada como diretório: %v", saveDir, err)
+	}
+}
+
+// RestoreSnapshot sem custom_save_path e com padrão do catálogo contendo
+// curinga (...\*\Slots\Slot_1\Data.sav) em máquina limpa: a expansão por
+// listagem não encontra nada, então o fallback estático do padrão resolve
+// a pasta, a restauração cria a árvore inteira e extrai o .zip nela.
+func TestRestoreSnapshotCatalogWildcardCleanMachine(t *testing.T) {
+	root := t.TempDir()
+	slotDir := filepath.Join(root, "Game", "Slots", "Slot_1")
+	pattern := filepath.Join(root, "Game", "*", "Slots", "Slot_1", "Data.sav")
+	// Nada existe sob root/Game: máquina limpa/formatada.
+
+	cloudZip := writeZipEntries(t, map[string]string{"Data.sav": "CLOUD-WILD"})
+	cloudBytes, err := os.ReadFile(cloudZip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud := &fakeCloud{
+		snapshots: []serverclient.SaveSnapshot{{ID: "snap-wild", SHA256: "cloudhash"}},
+		zipByID:   map[string][]byte{"snap-wild": cloudBytes},
+	}
+	s, lib, _ := newTestSyncer(t, cloud)
+	saveGame(t, lib, 1332010, "", true, "")
+
+	pathsJSON, err := json.Marshal([]string{pattern})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := s.catalog.Upsert(ctx, &repository.CatalogGame{
+		SteamAppID:         1332010,
+		Title:              "Stray",
+		Slug:               "stray",
+		SavePathsWinJSON:   string(pathsJSON),
+		SavePathsLinuxJSON: string(pathsJSON),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resolved, err := s.ResolveSaveDir(ctx, 1332010)
+	if err != nil {
+		t.Fatalf("ResolveSaveDir (curinga, máquina limpa): %v", err)
+	}
+	if resolved != slotDir {
+		t.Fatalf("ResolveSaveDir = %q, want %q (fallback estático do padrão)", resolved, slotDir)
+	}
+
+	if err := s.RestoreSnapshot(ctx, 1332010, "snap-wild"); err != nil {
+		t.Fatalf("RestoreSnapshot (curinga, máquina limpa): %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(slotDir, "Data.sav"))
+	if err != nil {
+		t.Fatalf("Data.sav não restaurado em %q: %v", slotDir, err)
+	}
+	if string(got) != "CLOUD-WILD" {
+		t.Errorf("conteúdo restaurado = %q, want CLOUD-WILD", got)
 	}
 }
 

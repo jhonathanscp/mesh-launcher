@@ -229,6 +229,51 @@ func looksLikeSaveFile(p string) bool {
 	return saveFileExt.MatchString(base)
 }
 
+// staticFallbackTarget deriva um alvo concreto de um padrão com curingas
+// quando NENHUM diretório do caminho existe ainda (máquina limpa / jogo
+// nunca aberto): remove os segmentos com *? e, se o último segmento
+// original (literal) parece arquivo, sobe para a pasta pai. Retorna "" se
+// não sobra nada utilizável. É o último recurso antes do erro
+// "nenhum caminho conhecido" — o catálogo TEM um caminho mapeado, só o
+// disco ainda não.
+func staticFallbackTarget(pattern string) string {
+	if !strings.ContainsAny(pattern, "*?") {
+		return ""
+	}
+	sep := string(filepath.Separator)
+	volume := filepath.VolumeName(pattern)
+	rest := strings.TrimPrefix(pattern, volume)
+	rooted := strings.HasPrefix(rest, sep) || strings.HasPrefix(rest, "/")
+	rest = strings.TrimLeft(rest, `/\`)
+	segments := strings.Split(filepath.Clean(rest), sep)
+	kept := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		if seg == "" || seg == "." || strings.ContainsAny(seg, "*?") {
+			continue
+		}
+		kept = append(kept, seg)
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	root := ""
+	switch {
+	case volume != "":
+		root = volume + sep
+	case rooted:
+		root = sep
+	}
+	joined := filepath.Join(append([]string{root}, kept...)...)
+	last := segments[len(segments)-1]
+	if !strings.ContainsAny(last, "*?") && looksLikeSaveFile(last) {
+		joined = filepath.Dir(joined)
+	}
+	if joined == "" || joined == "." || joined == root {
+		return ""
+	}
+	return joined
+}
+
 // wildcardFileParent resolve a pasta pai de um padrão de arquivo
 // (ex.: ...\Slot_1\*.sav) quando ela existe e há arquivos que casam.
 func wildcardFileParent(pattern string) (string, bool) {

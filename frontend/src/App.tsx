@@ -298,6 +298,10 @@ export default function App() {
             catalogSyncing={catalogSyncing}
           />
           <main id="app-scroll" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-canvas p-gutter-2xl">
+            <div
+              key={`${view}:${activeDetail?.appId ?? ""}`}
+              className="animate-view-enter"
+            >
             {activeDetail !== null ? (
               <GameDetail
                 appId={activeDetail.appId}
@@ -330,6 +334,7 @@ export default function App() {
             ) : (
               <Settings onUserChange={handleUserChange} />
             )}
+            </div>
           </main>
         </div>
       )}

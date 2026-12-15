@@ -52,6 +52,25 @@ function isAlreadyRunningError(err: unknown): boolean {
   return errorMessage(err).includes("já está em andamento");
 }
 
+/** Skeleton de card de fonte com a mesma estrutura/altura do card real. */
+function SourceCardSkeleton() {
+  return (
+    <div
+      className="flex flex-col gap-gutter-md rounded-md border border-mesh-border bg-surface p-gutter-lg"
+      aria-hidden="true"
+    >
+      <div className="flex items-center justify-between gap-gutter-lg">
+        <div className="flex items-center gap-gutter-md">
+          <div className="h-5 w-24 rounded-sm bg-surface-elevated animate-shimmer" />
+          <div className="h-5 w-44 rounded-sm bg-surface-elevated animate-shimmer" />
+        </div>
+        <div className="h-6 w-11 rounded-full bg-surface-elevated animate-shimmer" />
+      </div>
+      <div className="h-4 w-2/3 rounded-sm bg-surface-elevated animate-shimmer" />
+    </div>
+  );
+}
+
 interface SourcesProps {
   /** Estado autoritativo da sincronização (shell/App: eventos + GetSyncStatus). */
   syncStatus?: SyncStatus | null;
@@ -277,6 +296,22 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
         </PrimaryButton>
       </div>
 
+      {statusRunning && titlesTotal > 0 && syncStatus && (
+        <div
+          className="h-1 overflow-hidden rounded-full bg-surface-variant"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={titlesTotal}
+          aria-valuenow={syncStatus.resolved_titles}
+          aria-label="Progresso da sincronização"
+        >
+          <div
+            className="h-full rounded-full bg-primary-glow transition-all duration-300 ease-out"
+            style={{ width: `${Math.min(100, (syncStatus.resolved_titles / titlesTotal) * 100)}%` }}
+          />
+        </div>
+      )}
+
       {notice && (
         <p className="rounded-control border border-success/40 bg-success/10 px-gutter-lg py-gutter-md text-body-md text-success">
           {notice}
@@ -300,7 +335,10 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
         </div>
 
         {serverLoading ? (
-          <p className="py-section text-center text-body-md text-on-surface-variant">Carregando fontes do servidor…</p>
+          <div className="flex flex-col gap-gutter-md" aria-label="Carregando fontes do servidor">
+            <SourceCardSkeleton />
+            <SourceCardSkeleton />
+          </div>
         ) : serverError ? (
           <div className="flex flex-col items-center gap-gutter-md rounded-md border border-mesh-border bg-surface p-section text-center">
             <p className="text-body-md text-error">Não foi possível carregar as fontes do servidor: {serverError}</p>
@@ -313,18 +351,20 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
             Nenhuma fonte disponível no servidor no momento.
           </p>
         ) : (
-          serverMirrors.map((mirror) => {
+          serverMirrors.map((mirror, index) => {
             const badge = serverStatusBadge(mirror);
             const toggling = togglingSlug === mirror.slug;
+            const mirrorSyncing = Boolean(mirror.source_id) && isSyncingSource(mirror.source_id ?? "");
             return (
               <article
                 key={mirror.slug}
-                className="flex flex-col gap-gutter-md rounded-md border border-mesh-border bg-surface p-gutter-lg transition-colors hover:border-primary-glow/60"
+                style={{ animationDelay: `${Math.min(index * 35, 240)}ms` }}
+                className="animate-card-enter flex flex-col gap-gutter-md rounded-md border border-mesh-border bg-surface p-gutter-lg transition-colors hover:border-primary-glow/60"
               >
                 <div className="flex flex-wrap items-center justify-between gap-gutter-lg">
                   <div className="flex min-w-0 flex-wrap items-center gap-gutter-md">
                     <span
-                      className={`rounded-sm border px-2 py-0.5 text-label-sm font-semibold ${badge.className}`}
+                      className={`rounded-sm border px-2 py-0.5 text-label-sm font-semibold ${badge.className} ${mirrorSyncing ? "animate-pulse" : ""}`}
                     >
                       {badge.label}
                     </span>
@@ -398,17 +438,21 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
         </div>
 
         {loading ? (
-          <p className="py-section text-center text-body-md text-on-surface-variant">Carregando fontes…</p>
+          <div className="flex flex-col gap-gutter-md" aria-label="Carregando fontes personalizadas">
+            <SourceCardSkeleton />
+            <SourceCardSkeleton />
+          </div>
         ) : manualSources.length === 0 ? (
           <p className="rounded-md border border-mesh-border bg-surface p-section text-center text-body-md text-on-surface-variant">
             Nenhuma fonte personalizada. Adicione a URL de um JSON Hydra acima, importe um arquivo
             local ou ative uma fonte disponível no servidor.
           </p>
         ) : (
-          manualSources.map((source) => (
+          manualSources.map((source, index) => (
             <article
               key={source.id}
-              className="flex flex-col gap-gutter-md rounded-md border border-mesh-border bg-surface p-gutter-lg transition-colors hover:border-primary-glow/60"
+              style={{ animationDelay: `${Math.min(index * 35, 240)}ms` }}
+              className="animate-card-enter flex flex-col gap-gutter-md rounded-md border border-mesh-border bg-surface p-gutter-lg transition-colors hover:border-primary-glow/60"
             >
               <div className="flex flex-wrap items-center justify-between gap-gutter-lg">
                 <div className="flex min-w-0 flex-wrap items-center gap-gutter-md">
@@ -417,7 +461,7 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
                       source.enabled
                         ? "border-success/40 bg-success/10 text-success"
                         : "border-mesh-border bg-surface-variant text-on-surface-variant"
-                    }`}
+                    } ${isSyncingSource(source.id) ? "animate-pulse" : ""}`}
                   >
                     {source.enabled ? "Ativa" : "Inativa"}
                   </span>

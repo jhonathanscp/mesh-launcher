@@ -216,7 +216,7 @@ export function Downloads() {
           aria-label={`Progresso de ${item.title}`}
         >
           <div
-            className="h-full rounded-full bg-primary-glow transition-all duration-300"
+            className="h-full rounded-full bg-primary-glow transition-[width] duration-300 ease-out"
             style={{ width: `${percent}%` }}
           />
         </div>

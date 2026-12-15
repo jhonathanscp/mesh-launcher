@@ -14,7 +14,7 @@ interface ModalProps {
 export function Modal({ title, subtitle, onClose, children, footer, wide }: ModalProps) {
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/70 p-gutter-2xl backdrop-blur-sm"
+      className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-canvas/70 p-gutter-2xl backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -23,7 +23,7 @@ export function Modal({ title, subtitle, onClose, children, footer, wide }: Moda
       }}
     >
       <div
-        className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-md border border-mesh-border bg-surface-variant shadow-2xl ${
+        className={`animate-modal-panel flex max-h-[88vh] w-full flex-col overflow-hidden rounded-md border border-mesh-border bg-surface-variant shadow-2xl ${
           wide ? "max-w-3xl" : "max-w-lg"
         }`}
       >

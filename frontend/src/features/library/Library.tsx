@@ -52,6 +52,21 @@ import {
 
 type Filter = "installed" | "all" | "pending";
 
+/** Capa com fade-in ao carregar (opacity only — sem flash abrupto). */
+function FadeCover({ src, alt, className }: { src: string; alt: string; className: string }) {
+  const [loaded, setLoaded] = useState(false);
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onLoad={() => setLoaded(true)}
+      onError={() => setLoaded(true)}
+      className={`${className} transition-opacity duration-300 ${loaded ? "opacity-100" : "opacity-0"}`}
+    />
+  );
+}
+
 function syncLabel(game: LibraryGame): { text: string; tone: string } {
   if (!game.last_synced_sha256) {
     return { text: "Backup Pendente", tone: "border-warning/40 bg-warning/10 text-warning" };
@@ -256,7 +271,22 @@ export function Library({
       )}
 
       {loading ? (
-        <p className="py-section text-center text-body-md text-on-surface-variant">Carregando biblioteca…</p>
+        <section className="grid gap-gutter-xl md:grid-cols-2" aria-label="Carregando biblioteca">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div
+              key={i}
+              className="flex gap-gutter-lg overflow-hidden rounded-md border border-mesh-border bg-surface p-gutter-md"
+              aria-hidden="true"
+            >
+              <div className="aspect-[2/3] w-24 shrink-0 rounded-sm bg-surface-elevated animate-shimmer" />
+              <div className="flex min-w-0 flex-1 flex-col gap-gutter-sm">
+                <div className="h-5 w-2/3 rounded-sm bg-surface-elevated animate-shimmer" />
+                <div className="h-4 w-1/3 rounded-sm bg-surface-elevated animate-shimmer" />
+                <div className="h-3 w-1/2 rounded-sm bg-surface-elevated animate-shimmer" />
+              </div>
+            </div>
+          ))}
+        </section>
       ) : filtered.length === 0 ? (
         <p className="rounded-md border border-mesh-border bg-surface p-section text-center text-body-md text-on-surface-variant">
           Nenhum jogo aqui ainda. Use “Vincular Jogo Existente (.exe)” para adicionar um título
@@ -264,7 +294,7 @@ export function Library({
         </p>
       ) : (
         <section className="grid gap-gutter-xl md:grid-cols-2" aria-label="Jogos vinculados">
-          {filtered.map((game) => {
+          {filtered.map((game, index) => {
             const sync = syncLabel(game);
             const cover = covers.get(game.steam_app_id);
             const openDetail = onOpenGame
@@ -292,13 +322,14 @@ export function Library({
                 role={openDetail ? "button" : undefined}
                 tabIndex={openDetail ? 0 : undefined}
                 title={openDetail ? `Ver detalhes de ${game.title}` : undefined}
-                className={`flex gap-gutter-lg overflow-hidden rounded-md border border-mesh-border bg-surface p-gutter-md transition-colors hover:border-primary-glow/60 focus-visible:border-primary-glow focus-visible:outline-none ${
+                style={{ animationDelay: `${Math.min(index * 35, 240)}ms` }}
+                className={`animate-card-enter flex gap-gutter-lg overflow-hidden rounded-md border border-mesh-border bg-surface p-gutter-md transition-[transform,border-color] duration-200 hover:-translate-y-0.5 hover:border-primary-glow/60 focus-visible:border-primary-glow focus-visible:outline-none ${
                   openDetail ? "cursor-pointer" : ""
                 }`}
               >
                 <div className="relative aspect-[2/3] w-24 shrink-0 overflow-hidden rounded-sm bg-surface-elevated">
                   {cover ? (
-                    <img src={cover} alt={game.title} className="h-full w-full object-cover" loading="lazy" />
+                    <FadeCover src={cover} alt={game.title} className="h-full w-full object-cover" />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-primary/50 to-canvas text-display-lg-mobile font-bold text-secondary-soft">
                       {game.title.slice(0, 1).toUpperCase()}
@@ -603,7 +634,7 @@ function LinkGameModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
                   }`}
                 >
                   {candidate.coverURL ? (
-                    <img src={candidate.coverURL} alt="" className="h-10 w-7 rounded-sm object-cover" loading="lazy" />
+                    <FadeCover src={candidate.coverURL} alt="" className="h-10 w-7 rounded-sm object-cover" />
                   ) : (
                     <span className="flex h-10 w-7 items-center justify-center rounded-sm bg-surface-elevated text-title-md font-bold text-secondary-soft">
                       {candidate.title.slice(0, 1).toUpperCase()}

@@ -24,9 +24,32 @@ function pageWindow(current: number, total: number): Array<number | "…"> {
 const PAGE_SIZE = 24;
 const numberPtBR = new Intl.NumberFormat("pt-BR");
 
+/** Imagem com fade-in ao carregar (opacity only — sem flash abrupto de capa). */
+function FadeImg({
+  src,
+  alt,
+  className,
+}: {
+  src: string;
+  alt: string;
+  className: string;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onLoad={() => setLoaded(true)}
+      onError={() => setLoaded(true)}
+      className={`${className} transition-opacity duration-300 ${loaded ? "opacity-100" : "opacity-0"}`}
+    />
+  );
+}
+
 function CoverImage({ src, title }: { src?: string; title: string }) {
   if (src) {
-    return <img src={src} alt={title} className="h-full w-full object-cover" loading="lazy" />;
+    return <FadeImg src={src} alt={title} className="h-full w-full object-cover" />;
   }
   return (
     <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-primary/50 via-surface-elevated to-canvas p-gutter-md">
@@ -169,7 +192,12 @@ export function Explore({
 
       {!debouncedQuery && pageIndex === 0 && featured && (
         <section className="relative h-[300px] w-full overflow-hidden rounded-md border border-mesh-border bg-surface-variant">
-          <img src={featured.header_url || featured.banner_url} alt={featured.name} className="h-full w-full object-cover" />
+          <FadeImg
+            key={featured.steam_app_id}
+            src={featured.header_url || featured.banner_url}
+            alt={featured.name}
+            className="h-full w-full object-cover"
+          />
           <div className="absolute inset-0 bg-gradient-to-r from-background via-background/85 to-transparent" />
           <div className="absolute inset-0 bg-gradient-to-t from-background/90 via-transparent to-transparent" />
           <div className="absolute inset-y-0 left-0 flex max-w-xl flex-col justify-end gap-gutter-md p-section">
@@ -221,7 +249,24 @@ export function Explore({
       )}
 
       {loading ? (
-        <p className="py-section text-center text-body-md text-on-surface-variant">Carregando catálogo…</p>
+        <section
+          aria-label="Carregando catálogo"
+          className="grid grid-cols-2 gap-gutter-xl md:grid-cols-3 lg:grid-cols-5"
+        >
+          {Array.from({ length: 10 }).map((_, i) => (
+            <div
+              key={i}
+              className="flex flex-col overflow-hidden rounded-md border border-mesh-border bg-surface-variant"
+              aria-hidden="true"
+            >
+              <div className="aspect-[2/3] w-full bg-surface-elevated animate-shimmer" />
+              <div className="flex flex-col gap-gutter-sm p-gutter-md">
+                <div className="h-4 w-3/4 rounded-sm bg-surface-elevated animate-shimmer" />
+                <div className="h-3 w-1/2 rounded-sm bg-surface-elevated animate-shimmer" />
+              </div>
+            </div>
+          ))}
+        </section>
       ) : items.length === 0 ? (
         <p className="rounded-md border border-mesh-border bg-surface p-section text-center text-body-md text-on-surface-variant">
           {onlyWithSources
@@ -231,12 +276,13 @@ export function Explore({
       ) : (
         <>
           <section aria-label="Jogos" className="grid grid-cols-2 gap-gutter-xl md:grid-cols-3 lg:grid-cols-5">
-            {items.map((game) => (
+            {items.map((game, index) => (
               <button
                 key={game.steam_app_id}
                 type="button"
+                style={{ animationDelay: `${Math.min(index * 35, 240)}ms` }}
                 onClick={() => openGame(game)}
-                className="group flex h-full flex-col overflow-hidden rounded-md border border-mesh-border bg-surface-variant text-left transition-all duration-150 hover:-translate-y-1 hover:border-primary-glow"
+                className="animate-card-enter group flex h-full flex-col overflow-hidden rounded-md border border-mesh-border bg-surface-variant text-left transition-transform duration-200 hover:-translate-y-0.5 hover:border-primary-glow"
               >
                 <div className="relative aspect-[2/3] w-full bg-surface-elevated">
                   <CoverImage src={game.cover_url} title={game.name} />

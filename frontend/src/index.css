@@ -165,3 +165,102 @@
     background: rgba(139, 92, 246, 0.8);
   }
 }
+
+/*
+ * Animações de entrada (somente opacity/transform — aceleradas por GPU).
+ * Curvas curtas (150–240ms) com cubic-bezier(0.16, 1, 0.3, 1) para a UI
+ * parecer rápida; nunca animar width/height/margin/padding em listas.
+ */
+@keyframes mesh-view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mesh-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mesh-modal-backdrop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes mesh-modal-panel {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes mesh-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@layer utilities {
+  .animate-view-enter {
+    animation: mesh-view-enter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .animate-card-enter {
+    animation: mesh-card-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .animate-modal-backdrop {
+    animation: mesh-modal-backdrop 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .animate-modal-panel {
+    animation: mesh-modal-panel 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .animate-shimmer {
+    background-image: linear-gradient(
+      100deg,
+      transparent 20%,
+      rgb(139 92 246 / 0.16) 50%,
+      transparent 80%
+    );
+    background-size: 200% 100%;
+    animation: mesh-shimmer 1400ms linear infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-view-enter,
+  .animate-card-enter,
+  .animate-modal-backdrop,
+  .animate-modal-panel {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+  }
+
+  .animate-shimmer {
+    animation: none;
+  }
+}

@@ -42,7 +42,7 @@ function NavItem({ active, onClick, icon, label, badge }: NavItemProps) {
       type="button"
       onClick={onClick}
       aria-current={active ? "page" : undefined}
-      className={`flex w-full items-center justify-between rounded-control px-gutter-md py-2.5 text-left transition-colors duration-150 ${
+      className={`flex w-full items-center justify-between rounded-control px-gutter-md py-2.5 text-left transition-colors duration-150 active:scale-[0.98] ${
         active
           ? "border border-primary-glow/40 bg-primary/20 text-on-surface"
           : "border border-transparent text-on-surface-variant hover:bg-surface-variant hover:text-on-surface"

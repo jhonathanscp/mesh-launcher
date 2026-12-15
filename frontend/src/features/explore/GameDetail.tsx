@@ -48,9 +48,32 @@ import {
 
 export type GameDetailOrigin = "explore" | "library";
 
+/** Imagem com fade-in ao carregar (opacity only — sem flash abrupto). */
+function FadeImg({
+  src,
+  alt,
+  className,
+}: {
+  src: string;
+  alt: string;
+  className: string;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onLoad={() => setLoaded(true)}
+      onError={() => setLoaded(true)}
+      className={`${className} transition-opacity duration-300 ${loaded ? "opacity-100" : "opacity-0"}`}
+    />
+  );
+}
+
 function CoverImage({ src, title }: { src?: string; title: string }) {
   if (src) {
-    return <img src={src} alt={title} className="h-full w-full object-cover" loading="lazy" />;
+    return <FadeImg src={src} alt={title} className="h-full w-full object-cover" />;
   }
   return (
     <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-primary/50 via-surface-elevated to-canvas p-gutter-md">
@@ -238,7 +261,7 @@ export function GameDetail({
 
         <section className="relative h-64 w-full overflow-hidden rounded-md border border-mesh-border bg-surface-variant">
           {banner ? (
-            <img src={banner} alt={gameName} className="h-full w-full object-cover" />
+            <FadeImg key={banner} src={banner} alt={gameName} className="h-full w-full object-cover" />
           ) : (
             <CoverImage title={gameName} />
           )}
@@ -393,7 +416,7 @@ export function GameDetail({
                 <h2 className="text-label-sm font-semibold tracking-wider text-text-muted uppercase">Capturas</h2>
                 <div className="mt-gutter-md grid grid-cols-2 gap-gutter-sm">
                   {screenshots.slice(0, 4).map((src) => (
-                    <img key={src} src={src} alt="" className="aspect-video w-full rounded-sm object-cover" loading="lazy" />
+                    <FadeImg key={src} src={src} alt="" className="aspect-video w-full rounded-sm object-cover" />
                   ))}
                 </div>
               </div>

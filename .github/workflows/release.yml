@@ -29,19 +29,29 @@ jobs:
         shell: pwsh
         run: |
           choco install nsis -y --no-progress
-          go install github.com/wailsapp/wails/v2/cmd/wails@latest
+          $wailsVersion = (go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)
+          go install "github.com/wailsapp/wails/v2/cmd/wails@$wailsVersion"
       - name: Build Windows amd64 (-nsis, CGO desligado)
         shell: pwsh
         env:
           CGO_ENABLED: "0"
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          # O choco instala o NSIS fora do PATH herdado pelos passos seguintes.
+          $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            throw "makensis não encontrado no PATH"
+          }
           wails build -platform windows/amd64 -nsis -ldflags "-X main.currentVersion=$version"
       - name: Renomear instalador e gerar SHA-256
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart("v")
-          $installer = Get-ChildItem build/bin/*installer*.exe | Select-Object -First 1
+          $installer = Get-ChildItem build/bin/*installer*.exe -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $installer) {
+            throw "Instalador NSIS não foi gerado (makensis ausente ou build sem -nsis?)"
+          }
           $named = "build/bin/Mesh-Setup-$version-amd64.exe"
           Copy-Item $installer.FullName $named -Force
           $hash = (Get-FileHash $named -Algorithm SHA256).Hash.ToLower()
@@ -73,7 +83,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
       - name: Instalar Wails v2
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+        run: |
+          wails_version="$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
+          go install "github.com/wailsapp/wails/v2/cmd/wails@${wails_version}"
       - name: Build Linux (webkit2_41)
         run: |
           version="${GITHUB_REF_NAME#v}"

@@ -1,8 +1,8 @@
 name: Release
 
-# Publica instalador Windows (NSIS + WebView2 bootstrapper) e binário Linux
-# a cada tag v*. Os SHA-256 são impressos no summary do workflow para
-# cadastro manual no DESKTOP_RELEASE_JSON do mesh-server.
+# Publica instalador Windows (NSIS + WebView2 bootstrapper), binário Linux e
+# um checksums-sha256.txt consolidado a cada tag v*. A versão da tag é
+# injetada no binário via -ldflags (-X main.currentVersion=...).
 on:
   push:
     tags:
@@ -34,7 +34,9 @@ jobs:
         shell: pwsh
         env:
           CGO_ENABLED: "0"
-        run: wails build -platform windows/amd64 -nsis
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          wails build -platform windows/amd64 -nsis -ldflags "-X main.currentVersion=$version"
       - name: Renomear instalador e gerar SHA-256
         shell: pwsh
         run: |
@@ -73,7 +75,9 @@ jobs:
       - name: Instalar Wails v2
         run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
       - name: Build Linux (webkit2_41)
-        run: wails build -tags webkit2_41
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          wails build -tags webkit2_41 -ldflags "-X main.currentVersion=${version}"
       - name: Renomear binário e gerar SHA-256
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -101,8 +105,17 @@ jobs:
         with:
           merge-multiple: true
           path: dist
+      - name: Consolidar checksums SHA-256
+        run: |
+          cd dist
+          cat checksums-windows.txt checksums-linux.txt > checksums-sha256.txt
+          rm checksums-windows.txt checksums-linux.txt
+          cat checksums-sha256.txt
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: Mesh Launcher ${{ github.ref_name }}
-          files: dist/*
+          files: |
+            dist/Mesh-Setup-*.exe
+            dist/Mesh-Launcher-*-linux-amd64
+            dist/checksums-sha256.txt

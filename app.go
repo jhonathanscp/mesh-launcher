@@ -1479,7 +1479,12 @@ func (a *App) RestoreCloudSave(appID int64, snapshotID string) error {
 }
 
 // currentVersion é a versão do launcher comparada com /releases/latest.
-const currentVersion = "1.0.0"
+// No CI é sobrescrita pela tag via:
+//
+//	-ldflags "-X main.currentVersion=1.0.0-beta.1"
+//
+// O fallback local acompanha a versão em preparação.
+var currentVersion = "1.0.0-beta.1"
 
 // LauncherUpdate resume o resultado da verificação de atualização.
 type LauncherUpdate struct {
@@ -1491,22 +1496,61 @@ type LauncherUpdate struct {
 	Changelog      []serverclient.ChangelogEntry `json:"changelog,omitempty"`
 }
 
-// compareVersions compara versões A.B.C numéricas (com "v" inicial e
-// sufixos -pre/+build ignorados): >0 se a>b, <0 se a<b, 0 se iguais.
-// Entradas não numéricas caem para comparação de strings.
+// compareVersions compara versões semver-like: >0 se a>b, <0 se a<b, 0 se
+// iguais. Prefixo "v" e build (+meta) são ignorados; pré-lançamento tem
+// precedência menor que a versão final (1.0.0-beta.1 < 1.0.0). Entradas não
+// numéricas caem para comparação de strings normalizadas.
 func compareVersions(a, b string) int {
-	pa, oka := parseVersionParts(a)
-	pb, okb := parseVersionParts(b)
-	if !oka || !okb {
-		return strings.Compare(a, b)
+	coreA, preA, okA := splitVersion(a)
+	coreB, preB, okB := splitVersion(b)
+	if !okA || !okB {
+		return strings.Compare(normalizeVersion(a), normalizeVersion(b))
 	}
-	for i := 0; i < len(pa) || i < len(pb); i++ {
-		var va, vb int
-		if i < len(pa) {
-			va = pa[i]
+	if c := compareVersionCore(coreA, coreB); c != 0 {
+		return c
+	}
+	return comparePrerelease(preA, preB)
+}
+
+// splitVersion separa o núcleo numérico (A.B.C) do sufixo de pré-lançamento.
+func splitVersion(v string) ([]int, string, bool) {
+	v = normalizeVersion(v)
+	if v == "" {
+		return nil, "", false
+	}
+	pre := ""
+	if i := strings.IndexByte(v, '-'); i >= 0 {
+		pre = v[i+1:]
+		v = v[:i]
+		if j := strings.IndexByte(pre, '+'); j >= 0 {
+			pre = pre[:j]
 		}
-		if i < len(pb) {
-			vb = pb[i]
+	} else if i := strings.IndexByte(v, '+'); i >= 0 {
+		v = v[:i]
+	}
+	var out []int
+	for _, part := range strings.Split(v, ".") {
+		n, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil || n < 0 {
+			return nil, "", false
+		}
+		out = append(out, n)
+	}
+	return out, pre, len(out) > 0
+}
+
+func normalizeVersion(v string) string {
+	return strings.TrimPrefix(strings.TrimSpace(v), "v")
+}
+
+func compareVersionCore(a, b []int) int {
+	for i := 0; i < len(a) || i < len(b); i++ {
+		var va, vb int
+		if i < len(a) {
+			va = a[i]
+		}
+		if i < len(b) {
+			vb = b[i]
 		}
 		if va != vb {
 			if va > vb {
@@ -1518,23 +1562,49 @@ func compareVersions(a, b string) int {
 	return 0
 }
 
-func parseVersionParts(v string) ([]int, bool) {
-	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "v"))
-	if v == "" {
-		return nil, false
+// comparePrerelease segue a precedência da SemVer 2.0.0: ausência de
+// pré-lançamento é maior que qualquer pré; identificadores numéricos são
+// menores que alfanuméricos e comparados numericamente.
+func comparePrerelease(a, b string) int {
+	if a == "" && b == "" {
+		return 0
 	}
-	if i := strings.IndexAny(v, "-+"); i >= 0 {
-		v = v[:i]
+	if a == "" {
+		return 1
 	}
-	var out []int
-	for _, part := range strings.Split(v, ".") {
-		n, err := strconv.Atoi(strings.TrimSpace(part))
-		if err != nil || n < 0 {
-			return nil, false
+	if b == "" {
+		return -1
+	}
+	as := strings.Split(a, ".")
+	bs := strings.Split(b, ".")
+	for i := 0; i < len(as) || i < len(bs); i++ {
+		if i >= len(as) {
+			return -1
 		}
-		out = append(out, n)
+		if i >= len(bs) {
+			return 1
+		}
+		ai, aErr := strconv.Atoi(as[i])
+		bi, bErr := strconv.Atoi(bs[i])
+		switch {
+		case aErr == nil && bErr == nil:
+			if ai != bi {
+				if ai > bi {
+					return 1
+				}
+				return -1
+			}
+		case aErr == nil:
+			return -1
+		case bErr == nil:
+			return 1
+		default:
+			if c := strings.Compare(as[i], bs[i]); c != 0 {
+				return c
+			}
+		}
 	}
-	return out, len(out) > 0
+	return 0
 }
 
 // CheckLauncherUpdate consulta GET /api/v1/releases/latest (startup da UI).

@@ -355,6 +355,8 @@ Todas as tabelas abaixo são criadas na migration inicial `internal/database/mig
 - [x] Configurar workflow opcional de GitHub Actions (`.github/workflows/release.yml`) em runner `windows-latest` para gerar automaticamente o instalador `Mesh-Setup-<versao>-amd64.exe` e imprimir seu hash `SHA-256` para cadastro no `DESKTOP_RELEASE_JSON` do `mesh-server`.
 
 > **Nota da Etapa 6 (2026-12-13):** `build/windows/installer/project.nsi` (template oficial Wails v2 com `wails.webview2runtime`: detecta o runtime pelo registro e instala o bootstrapper silenciosamente; instalador validado localmente com NSIS 3.13 gerando `mesh-launcher-amd64-installer.exe`); `CheckLauncherUpdate` + badge “Atualização” na `TitleBar`; `.github/workflows/release.yml` em tags `v*` com jobs Windows (NSIS, `Mesh-Setup-<versao>-amd64.exe` + SHA-256 no summary) e Linux (`webkit2_41`) publicando checksums na GitHub Release. O build Linux é validado no CI (requer WebKitGTK nativo); localmente valida-se `GOOS=linux go vet ./internal/...`.
+>
+> **Nota da Beta 1.0 (2026-12-15):** versão `1.0.0-beta.1` com `currentVersion` injetável no CI via `-ldflags "-X main.currentVersion=<tag sem v>"` (fallback local `1.0.0-beta.1`); comparação SemVer com pré-lançamento (`1.0.0-beta.1 < 1.0.0`, prefixo `v` normalizado) para não acender badge falso na própria release; NSIS usa `VIProductVersion`/`VIFileVersion`/`FileVersion` numéricos `1.0.0.0` (makensis rejeita `-beta.1` nesses campos), mantendo `1.0.0-beta.1` nos textos visíveis (`ProductVersion`, `DisplayVersion`) e no nome do instalador; workflow consolida `checksums-sha256.txt` e anexa instalador Windows, binário Linux e checksums na GitHub Release.
 
 ---
 

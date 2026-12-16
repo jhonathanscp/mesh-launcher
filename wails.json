@@ -13,7 +13,7 @@
   "info": {
     "companyName": "Mesh",
     "productName": "Mesh Launcher",
-    "productVersion": "1.0.0",
+    "productVersion": "1.0.0-beta.1",
     "copyright": "",
     "comments": "Mesh Launcher — cliente desktop local-first do ecossistema Mesh"
   }

@@ -2,6 +2,10 @@
 build/bin/
 build/*.exe
 
+# Artefatos gerados pelo `wails build -nsis` (recriados a cada build)
+build/windows/installer/wails_tools.nsh
+build/windows/installer/tmp/
+
 # Frontend
 frontend/node_modules/
 frontend/dist/

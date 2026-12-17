@@ -109,3 +109,13 @@ func TestCheckLauncherUpdateFinalVersionAvailable(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyPreparedUpdateRequiresPreparedState(t *testing.T) {
+	app := newTestApp(t, releaseMux("1.0.0-beta.2"))
+	if got := app.GetPreparedUpdate(); got != nil {
+		t.Fatalf("sem update preparado deveria ser nil, got %+v", got)
+	}
+	if err := app.ApplyPreparedUpdate(); err == nil {
+		t.Fatal("ApplyPreparedUpdate sem update preparado deveria falhar")
+	}
+}

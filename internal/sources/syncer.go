@@ -504,6 +504,14 @@ func (s *Syncer) persistAndMatch(ctx context.Context, src *repository.Source, pa
 		s.markError(ctx, src.ID, err)
 		return nil, err
 	}
+	if parsed.Name != "" && !strings.EqualFold(src.Name, parsed.Name) && isHostnameSourceName(src.Name, src.URL) {
+		if latest, gerr := s.sources.GetByID(ctx, src.ID); gerr == nil {
+			latest.Name = parsed.Name
+			if uerr := s.sources.Update(ctx, latest); uerr == nil {
+				src.Name = parsed.Name
+			}
+		}
+	}
 
 	result := &SyncResult{SourceID: src.ID, ItemsCount: len(items), SyncedAt: syncedAt}
 	s.setPhase("matching")
@@ -926,6 +934,23 @@ func hostKey(u *url.URL) string {
 		}
 	}
 	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
+}
+
+// isHostnameSourceName detecta nomes auto-derivados do domínio da URL
+// (ex.: "mesh.dinolabz.duckdns.org") para permitir autocorreção pelo campo
+// "name" do JSON Hydra ou pelo nome configurado no servidor.
+func isHostnameSourceName(name, rawURL string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return true
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	normName := strings.TrimPrefix(strings.ToLower(trimmed), "www.")
+	return host != "" && normName == host
 }
 
 func isHTTPSURL(rawURL string) bool {

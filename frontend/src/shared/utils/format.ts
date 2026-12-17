@@ -96,6 +96,8 @@ export function hosterLabel(uri: string): string {
   if (host.includes("datanodes")) return "DataNodes";
   if (host.includes("vikingfile")) return "VikingFile";
   if (host === "mediafire.com" || host.endsWith(".mediafire.com")) return "MediaFire";
+  if (host.includes("fuckingfast")) return "FuckingFast";
+  if (host.includes("rootz")) return "Rootz";
   return "HTTP Direto";
 }
 
@@ -113,7 +115,12 @@ export function classifyURI(uri: string): ClassifiedURI {
   } catch {
     // URL inválida: trata como HTTP direto para o backend validar.
   }
-  return { uri: trimmed, protocol: "http", label: `HTTP • ${hosterLabel(trimmed)}` };
+  const hoster = hosterLabel(trimmed);
+  return {
+    uri: trimmed,
+    protocol: "http",
+    label: hoster === "HTTP Direto" ? "HTTP Direto" : `HTTP • ${hoster}`,
+  };
 }
 
 /** Primeiro magnet válido de um `uris_json`. */
@@ -122,6 +129,42 @@ export function firstMagnet(urisJson: string): string | null {
     uri.toLowerCase().startsWith("magnet:?"),
   );
   return found ?? null;
+}
+
+export interface ExploreFilterCountsInput {
+  query: string;
+  genre: string;
+  onlyWithSources: boolean;
+  sourceId: string;
+  protocol: string;
+  yearRange: string;
+  onlyCloudSave: boolean;
+  sortBy: string;
+  defaultSortBy?: string;
+}
+
+/** Conta quantos filtros ativos diferem do estado padrão no Explorar. */
+export function countActiveExploreFilters({
+  query,
+  genre,
+  onlyWithSources,
+  sourceId,
+  protocol,
+  yearRange,
+  onlyCloudSave,
+  sortBy,
+  defaultSortBy = "trending",
+}: ExploreFilterCountsInput): number {
+  return [
+    query.trim() !== "",
+    genre !== "Todos",
+    onlyWithSources,
+    sourceId !== "",
+    protocol !== "",
+    yearRange !== "",
+    onlyCloudSave,
+    sortBy !== defaultSortBy,
+  ].filter(Boolean).length;
 }
 
 /**

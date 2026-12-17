@@ -34,21 +34,23 @@ type providerLimits struct {
 // eventos saem pela interface EventEmitter injetada.
 type TorrentProvider struct {
 	mu       sync.RWMutex
+	clientMu sync.Mutex
 	repo     *repository.DownloadsRepository
 	cfg      *config.Manager
 	emitter  EventEmitter
 	limits   providerLimits
 	client   *torrent.Client
 	torrents map[string]*torrent.Torrent
-	trackers map[string]*speedTracker
+	trackers map[string]*emaSpeedTracker
 	// storages cacheia UMA storage.ClientImpl por diretório: múltiplas
 	// instâncias de storage.NewFile no mesmo dir disputam o bolt.db de
 	// piece-completion (timeout em toda restauração). Compartilhar a
 	// instância persiste metadados/completion entre reinícios.
 	storages map[string]storage.ClientImpl
 
-	started bool
-	closed  bool
+	started    bool
+	closed     bool
+	activeHint bool
 	// runCtx é o contexto de vida do provider (cancelado no Close);
 	// as goroutines de metadados dos torrents pendem dele.
 	runCtx context.Context
@@ -72,7 +74,7 @@ func NewTorrentProvider(repo *repository.DownloadsRepository, cfg *config.Manage
 		cfg:      cfg,
 		emitter:  emitter,
 		torrents: map[string]*torrent.Torrent{},
-		trackers: map[string]*speedTracker{},
+		trackers: map[string]*emaSpeedTracker{},
 		storages: map[string]storage.ClientImpl{},
 	}
 	if cfg != nil {
@@ -88,9 +90,8 @@ func NewTorrentProvider(repo *repository.DownloadsRepository, cfg *config.Manage
 
 var _ DownloadProvider = (*TorrentProvider)(nil)
 
-// Start cria o cliente BitTorrent (salvo em modo de teste), restaura a fila
-// do SQLite — retomando queued/downloading/seeding e mantendo paused sem
-// baixar dados — e dispara o ticker de telemetria de 1s.
+// Start restaura a fila do SQLite — iniciando o cliente BitTorrent sob demanda
+// apenas se houver torrents ativos — e dispara o ticker de telemetria de 1s.
 func (p *TorrentProvider) Start(ctx context.Context) error {
 	p.mu.Lock()
 	if p.closed {
@@ -104,8 +105,28 @@ func (p *TorrentProvider) Start(ctx context.Context) error {
 	p.started = true
 	p.mu.Unlock()
 
-	if !p.disableClient {
-		if err := p.startClient(); err != nil {
+	records, err := p.repo.List(ctx)
+	if err != nil {
+		p.mu.Lock()
+		p.started = false
+		p.mu.Unlock()
+		return fmt.Errorf("downloader: restaurar fila: %w", err)
+	}
+
+	hasActive := false
+	for i := range records {
+		rec := &records[i]
+		if rec.Protocol == ProtocolHTTP || !strings.HasPrefix(strings.ToLower(rec.MagnetURI), "magnet:") {
+			continue
+		}
+		if statusAllowsDownloadOnInfo(rec.Status) {
+			hasActive = true
+			break
+		}
+	}
+
+	if hasActive && !p.disableClient {
+		if _, err := p.ensureClient(); err != nil {
 			p.mu.Lock()
 			p.started = false
 			p.mu.Unlock()
@@ -120,13 +141,11 @@ func (p *TorrentProvider) Start(ctx context.Context) error {
 	p.cancel = cancel
 	p.runCtx = bgCtx
 	p.done = make(chan struct{})
+	p.activeHint = hasActive
 	done := p.done
+	client := p.client
 	p.mu.Unlock()
 
-	records, err := p.repo.List(ctx)
-	if err != nil {
-		return fmt.Errorf("downloader: restaurar fila: %w", err)
-	}
 	for i := range records {
 		rec := &records[i]
 		if rec.Protocol == ProtocolHTTP || !strings.HasPrefix(strings.ToLower(rec.MagnetURI), "magnet:") {
@@ -136,10 +155,10 @@ func (p *TorrentProvider) Start(ctx context.Context) error {
 			continue
 		}
 		p.mu.Lock()
-		p.trackers[rec.Infohash] = newSpeedTracker(3 * time.Second)
+		p.trackers[rec.Infohash] = newEMASpeedTracker(defaultEMATau)
 		p.mu.Unlock()
 
-		if p.client == nil {
+		if client == nil || rec.Status == StatusPaused {
 			p.mu.Lock()
 			p.torrents[rec.Infohash] = nil
 			p.mu.Unlock()
@@ -149,10 +168,6 @@ func (p *TorrentProvider) Start(ctx context.Context) error {
 		if err != nil {
 			_ = p.repo.UpdateStatus(ctx, rec.Infohash, StatusError, err.Error())
 			continue
-		}
-		if rec.Status == StatusPaused {
-			t.DisallowDataDownload()
-			t.DisallowDataUpload()
 		}
 		p.mu.Lock()
 		p.torrents[rec.Infohash] = t
@@ -164,6 +179,103 @@ func (p *TorrentProvider) Start(ctx context.Context) error {
 
 	go p.tickLoop(bgCtx, done)
 	return nil
+}
+
+func (p *TorrentProvider) setActiveHint(v bool) {
+	p.mu.Lock()
+	p.activeHint = v
+	p.mu.Unlock()
+}
+
+func (p *TorrentProvider) isActiveHint() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.activeHint
+}
+
+func (p *TorrentProvider) ensureClient() (*torrent.Client, error) {
+	p.mu.RLock()
+	if p.disableClient || p.closed {
+		p.mu.RUnlock()
+		return nil, nil
+	}
+	if p.client != nil {
+		c := p.client
+		p.mu.RUnlock()
+		return c, nil
+	}
+	p.mu.RUnlock()
+
+	p.clientMu.Lock()
+	defer p.clientMu.Unlock()
+	p.mu.RLock()
+	if p.disableClient || p.closed {
+		p.mu.RUnlock()
+		return nil, nil
+	}
+	if p.client != nil {
+		c := p.client
+		p.mu.RUnlock()
+		return c, nil
+	}
+	p.mu.RUnlock()
+
+	if err := p.startClient(); err != nil {
+		return nil, err
+	}
+	p.mu.RLock()
+	c := p.client
+	p.mu.RUnlock()
+	return c, nil
+}
+
+// SuspendIfIdle fecha o cliente BitTorrent (DHT/TCP/uTP/BoltDB) caso não haja
+// nenhum torrent ativo no momento (redução de memória na bandeja).
+func (p *TorrentProvider) SuspendIfIdle() error {
+	p.clientMu.Lock()
+	defer p.clientMu.Unlock()
+
+	records, err := p.repo.List(context.Background())
+	if err == nil {
+		for i := range records {
+			rec := &records[i]
+			if rec.Protocol != ProtocolHTTP && statusAllowsDownloadOnInfo(rec.Status) {
+				return nil
+			}
+		}
+	}
+
+	p.mu.Lock()
+	if p.closed || p.client == nil {
+		p.activeHint = false
+		p.mu.Unlock()
+		return nil
+	}
+	client := p.client
+	p.client = nil
+	p.activeHint = false
+	for ih := range p.torrents {
+		p.torrents[ih] = nil
+	}
+	storages := make([]storage.ClientImpl, 0, len(p.storages))
+	for k, s := range p.storages {
+		storages = append(storages, s)
+		delete(p.storages, k)
+	}
+	p.mu.Unlock()
+
+	var errs []error
+	if client != nil {
+		errs = append(errs, client.Close()...)
+	}
+	for _, s := range storages {
+		if closer, ok := s.(interface{ Close() error }); ok {
+			if err := closer.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // buildClientConfig monta a configuração do cliente BitTorrent (testável):
@@ -456,10 +568,15 @@ func (p *TorrentProvider) AddMagnet(ctx context.Context, req AddDownloadRequest)
 
 	p.mu.Lock()
 	p.torrents[infohash] = nil
-	p.trackers[infohash] = newSpeedTracker(3 * time.Second)
-	client := p.client
+	p.trackers[infohash] = newEMASpeedTracker(defaultEMATau)
+	p.activeHint = true
 	p.mu.Unlock()
 
+	client, cerr := p.ensureClient()
+	if cerr != nil {
+		_ = p.repo.UpdateStatus(ctx, infohash, StatusError, cerr.Error())
+		return "", fmt.Errorf("downloader: iniciar cliente torrent: %w", cerr)
+	}
 	if client != nil {
 		t, err := p.addToClient(rec)
 		if err != nil {
@@ -477,8 +594,12 @@ func (p *TorrentProvider) AddMagnet(ctx context.Context, req AddDownloadRequest)
 	return infohash, nil
 }
 
-// Pause interrompe download/upload sem remover o torrent nem os arquivos.
+// Pause interrompe download/upload por ação manual do usuário (pause_reason='user').
 func (p *TorrentProvider) Pause(ctx context.Context, infohash string) error {
+	return p.pauseWithReason(ctx, infohash, repository.PauseReasonUser)
+}
+
+func (p *TorrentProvider) pauseWithReason(ctx context.Context, infohash, reason string) error {
 	infohash = strings.ToLower(infohash)
 	if _, err := p.repo.GetByInfohash(ctx, infohash); err != nil {
 		return normNotFound(err)
@@ -488,20 +609,80 @@ func (p *TorrentProvider) Pause(ctx context.Context, infohash string) error {
 		t.DisallowDataUpload()
 	}
 	p.resetTracker(infohash)
-	return p.repo.UpdateStatus(ctx, infohash, StatusPaused, "")
+	return p.repo.UpdatePauseState(ctx, infohash, StatusPaused, reason, "")
 }
 
-// Resume retoma um download pausado (status volta para downloading).
+// PauseAllForGame pausa torrents ativos/na fila marcando pause_reason='game'.
+func (p *TorrentProvider) PauseAllForGame(ctx context.Context) error {
+	records, err := p.repo.List(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range records {
+		rec := &records[i]
+		if rec.Protocol == ProtocolHTTP {
+			continue
+		}
+		if statusAllowsDownloadOnInfo(rec.Status) {
+			if err := p.pauseWithReason(ctx, rec.Infohash, repository.PauseReasonGame); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ResumeAutoPaused retoma somente torrents pausados automaticamente ao iniciar jogo.
+func (p *TorrentProvider) ResumeAutoPaused(ctx context.Context) error {
+	records, err := p.repo.ListAutoPaused(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range records {
+		rec := &records[i]
+		if rec.Protocol == ProtocolHTTP {
+			continue
+		}
+		if err := p.Resume(ctx, rec.Infohash); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Resume retoma um download pausado (status volta para downloading e limpa pause_reason).
 func (p *TorrentProvider) Resume(ctx context.Context, infohash string) error {
 	infohash = strings.ToLower(infohash)
-	if _, err := p.repo.GetByInfohash(ctx, infohash); err != nil {
+	rec, err := p.repo.GetByInfohash(ctx, infohash)
+	if err != nil {
 		return normNotFound(err)
 	}
 	p.resetTracker(infohash)
-	if err := p.repo.UpdateStatus(ctx, infohash, StatusDownloading, ""); err != nil {
+	if err := p.repo.UpdatePauseState(ctx, infohash, StatusDownloading, repository.PauseReasonNone, ""); err != nil {
 		return err
 	}
-	if t := p.torrentOf(infohash); t != nil {
+	p.setActiveHint(true)
+
+	t := p.torrentOf(infohash)
+	if t == nil {
+		client, cerr := p.ensureClient()
+		if cerr != nil {
+			_ = p.repo.UpdateStatus(ctx, infohash, StatusError, cerr.Error())
+			return cerr
+		}
+		if client != nil {
+			added, aerr := p.addToClient(rec)
+			if aerr != nil {
+				_ = p.repo.UpdateStatus(ctx, infohash, StatusError, aerr.Error())
+				return aerr
+			}
+			p.mu.Lock()
+			p.torrents[infohash] = added
+			p.mu.Unlock()
+			t = added
+		}
+	}
+	if t != nil {
 		// DownloadAll só funciona depois dos metadados: o watcher decide
 		// pelo status atualizado (downloading) e pede tudo na hora certa.
 		// Se os metadados já chegaram, GotInfo() já está fechado e o
@@ -568,16 +749,16 @@ func (p *TorrentProvider) torrentOf(infohash string) *torrent.Torrent {
 func (p *TorrentProvider) resetTracker(infohash string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.trackers[infohash] = newSpeedTracker(3 * time.Second)
+	p.trackers[infohash] = newEMASpeedTracker(defaultEMATau)
 }
 
-// List mescla a fila persistida com as estatísticas ao vivo dos torrents.
+// List devolve a fila persistida mesclada com as estatísticas ao vivo (read-only:
+// não muta o speed tracker; as amostras são gravadas apenas em tick()).
 func (p *TorrentProvider) List(ctx context.Context) ([]DownloadProgress, error) {
 	records, err := p.repo.List(ctx)
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
 	out := make([]DownloadProgress, 0, len(records))
 	for i := range records {
 		rec := &records[i]
@@ -603,12 +784,11 @@ func (p *TorrentProvider) List(ctx context.Context) ([]DownloadProgress, error) 
 		t := p.torrents[rec.Infohash]
 		tracker := p.trackers[rec.Infohash]
 		if tracker == nil {
-			tracker = newSpeedTracker(3 * time.Second)
+			tracker = newEMASpeedTracker(defaultEMATau)
 			p.trackers[rec.Infohash] = tracker
 		}
 		p.mu.Unlock()
 
-		var uploadedCum int64
 		if t != nil {
 			progress.HasMetadata = t.Info() != nil
 			progress.DownloadedBytes = t.BytesCompleted()
@@ -617,10 +797,9 @@ func (p *TorrentProvider) List(ctx context.Context) ([]DownloadProgress, error) 
 			}
 			stats := t.Stats()
 			progress.PeersConnected = stats.TotalPeers
-			uploadedCum = stats.BytesWrittenData.Int64()
 		}
 		if rec.Status == StatusDownloading || rec.Status == StatusSeeding {
-			down, up := tracker.Add(now, progress.DownloadedBytes, uploadedCum)
+			down, up := tracker.Current()
 			progress.DownloadSpeedBPS = down
 			progress.UploadSpeedBPS = up
 		}
@@ -708,26 +887,86 @@ func (p *TorrentProvider) tickLoop(ctx context.Context, done chan struct{}) {
 }
 
 func (p *TorrentProvider) tick(ctx context.Context) {
-	list, err := p.List(ctx)
+	if !p.isActiveHint() {
+		return
+	}
+	records, err := p.repo.List(ctx)
 	if err != nil {
 		return
 	}
+	now := time.Now()
 	active := false
-	for i := range list {
-		pr := &list[i]
-		if pr.Status == StatusDownloading || pr.Status == StatusSeeding {
+	hasQueuedOrActive := false
+	out := make([]DownloadProgress, 0, len(records))
+
+	for i := range records {
+		rec := &records[i]
+		if rec.Protocol == ProtocolHTTP {
+			continue
+		}
+		if statusAllowsDownloadOnInfo(rec.Status) {
+			hasQueuedOrActive = true
+		}
+
+		progress := DownloadProgress{
+			Infohash:        rec.Infohash,
+			SteamAppID:      rec.SteamAppID,
+			Title:           rec.Title,
+			Status:          rec.Status,
+			DownloadedBytes: rec.DownloadedBytes,
+			TotalBytes:      rec.TotalBytes,
+			SaveDir:         rec.SaveDir,
+			ErrorMessage:    rec.ErrorMessage,
+			Protocol:        ProtocolTorrent,
+			HosterLabel:     "Torrent",
+			SourceURL:       rec.MagnetURI,
+			ETASeconds:      -1,
+		}
+
+		p.mu.Lock()
+		t := p.torrents[rec.Infohash]
+		tracker := p.trackers[rec.Infohash]
+		if tracker == nil {
+			tracker = newEMASpeedTracker(defaultEMATau)
+			p.trackers[rec.Infohash] = tracker
+		}
+		p.mu.Unlock()
+
+		var uploadedCum int64
+		if t != nil {
+			progress.HasMetadata = t.Info() != nil
+			progress.DownloadedBytes = t.BytesCompleted()
+			if l := t.Length(); l > 0 {
+				progress.TotalBytes = l
+			}
+			stats := t.Stats()
+			progress.PeersConnected = stats.TotalPeers
+			uploadedCum = stats.BytesWrittenData.Int64()
+		}
+		if rec.Status == StatusDownloading || rec.Status == StatusSeeding {
 			active = true
+			down, up := tracker.Add(now, progress.DownloadedBytes, uploadedCum)
+			progress.DownloadSpeedBPS = down
+			progress.UploadSpeedBPS = up
 		}
-		t := p.torrentOf(pr.Infohash)
-		if t != nil && (pr.Status == StatusDownloading || pr.Status == StatusSeeding) {
-			_ = p.repo.UpdateProgress(ctx, pr.Infohash, pr.DownloadedBytes, pr.TotalBytes)
+		progress.ProgressPercent = ProgressPercent(progress.DownloadedBytes, progress.TotalBytes)
+		progress.ETASeconds = ComputeETASeconds(progress.DownloadedBytes, progress.TotalBytes, progress.DownloadSpeedBPS)
+
+		if t != nil && (rec.Status == StatusDownloading || rec.Status == StatusSeeding) {
+			_ = p.repo.UpdateProgress(ctx, progress.Infohash, progress.DownloadedBytes, progress.TotalBytes)
 		}
-		if pr.Status == StatusDownloading && pr.TotalBytes > 0 && pr.ProgressPercent >= 100 {
-			p.finishDownload(ctx, pr, t)
+		if rec.Status == StatusDownloading && progress.TotalBytes > 0 && progress.ProgressPercent >= 100 {
+			p.finishDownload(ctx, &progress, t)
 		}
+		out = append(out, progress)
+	}
+
+	if !hasQueuedOrActive {
+		p.setActiveHint(false)
 	}
 	if active {
-		p.emitter.Emit(EventProgress, list)
+		sortedProgresses(out)
+		p.emitter.Emit(EventProgress, out)
 	}
 }
 

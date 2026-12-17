@@ -84,6 +84,45 @@ export namespace downloader {
 
 export namespace main {
 	
+	export class CatalogGameDetail {
+	    steam_app_id: number;
+	    // Go type: repository
+	    catalog?: any;
+	    normalized_title?: string;
+	    options: repository.SourceItem[];
+	    taxonomies?: Record<string, sources.OptionTaxonomy>;
+	
+	    static createFrom(source: any = {}) {
+	        return new CatalogGameDetail(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.steam_app_id = source["steam_app_id"];
+	        this.catalog = this.convertValues(source["catalog"], null);
+	        this.normalized_title = source["normalized_title"];
+	        this.options = this.convertValues(source["options"], repository.SourceItem);
+	        this.taxonomies = this.convertValues(source["taxonomies"], sources.OptionTaxonomy, true);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class LauncherUpdate {
 	    available: boolean;
 	    current_version: string;
@@ -123,6 +162,38 @@ export namespace main {
 		    }
 		    return a;
 		}
+	}
+	export class LocalToggleChange {
+	    id: string;
+	    enabled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new LocalToggleChange(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.enabled = source["enabled"];
+	    }
+	}
+	export class MirrorToggleChange {
+	    slug: string;
+	    name: string;
+	    mirror_url: string;
+	    enabled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new MirrorToggleChange(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.slug = source["slug"];
+	        this.name = source["name"];
+	        this.mirror_url = source["mirror_url"];
+	        this.enabled = source["enabled"];
+	    }
 	}
 	export class SaveLibraryGameRequest {
 	    steam_app_id: number;
@@ -218,53 +289,23 @@ export namespace main {
 		    return a;
 		}
 	}
+	export class instanceLock {
+	
+	
+	    static createFrom(source: any = {}) {
+	        return new instanceLock(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	
+	    }
+	}
 
 }
 
 export namespace repository {
 	
-	export class CatalogGame {
-	    steam_app_id: number;
-	    title: string;
-	    slug: string;
-	    cover_url: string;
-	    banner_url: string;
-	    screenshots_json: string;
-	    description: string;
-	    developer: string;
-	    release_year?: number;
-	    genres_json: string;
-	    save_paths_win_json: string;
-	    save_paths_linux_json: string;
-	    normalized_name: string;
-	    header_url: string;
-	    popularity_score: number;
-	    updated_at: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new CatalogGame(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.steam_app_id = source["steam_app_id"];
-	        this.title = source["title"];
-	        this.slug = source["slug"];
-	        this.cover_url = source["cover_url"];
-	        this.banner_url = source["banner_url"];
-	        this.screenshots_json = source["screenshots_json"];
-	        this.description = source["description"];
-	        this.developer = source["developer"];
-	        this.release_year = source["release_year"];
-	        this.genres_json = source["genres_json"];
-	        this.save_paths_win_json = source["save_paths_win_json"];
-	        this.save_paths_linux_json = source["save_paths_linux_json"];
-	        this.normalized_name = source["normalized_name"];
-	        this.header_url = source["header_url"];
-	        this.popularity_score = source["popularity_score"];
-	        this.updated_at = source["updated_at"];
-	    }
-	}
 	export class SourceItem {
 	    id: number;
 	    source_id: string;
@@ -346,6 +387,7 @@ export namespace repository {
 	    banner_url: string;
 	    genres: string[];
 	    popularity_score: number;
+	    trending_rank: number;
 	    release_year?: number;
 	    save_paths_win: string[];
 	    save_paths_linux: string[];
@@ -367,6 +409,7 @@ export namespace repository {
 	        this.banner_url = source["banner_url"];
 	        this.genres = source["genres"];
 	        this.popularity_score = source["popularity_score"];
+	        this.trending_rank = source["trending_rank"];
 	        this.release_year = source["release_year"];
 	        this.save_paths_win = source["save_paths_win"];
 	        this.save_paths_linux = source["save_paths_linux"];
@@ -428,42 +471,6 @@ export namespace repository {
 	        this.slug = source["slug"];
 	        this.game_count = source["game_count"];
 	    }
-	}
-	export class GameDetail {
-	    steam_app_id: number;
-	    catalog?: CatalogGame;
-	    normalized_title?: string;
-	    options: SourceItem[];
-	
-	    static createFrom(source: any = {}) {
-	        return new GameDetail(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.steam_app_id = source["steam_app_id"];
-	        this.catalog = this.convertValues(source["catalog"], CatalogGame);
-	        this.normalized_title = source["normalized_title"];
-	        this.options = this.convertValues(source["options"], SourceItem);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
 	}
 	export class LibraryGame {
 	    steam_app_id: number;
@@ -824,6 +831,36 @@ export namespace serverclient {
 
 export namespace sources {
 	
+	export class OptionTaxonomy {
+	    format?: string;
+	    format_note?: string;
+	    language_scope?: string;
+	    language_note?: string;
+	    online: boolean;
+	    online_note?: string;
+	    hoster_tier?: string;
+	    hoster_note?: string;
+	    dlc_note?: string;
+	    trusted_source: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new OptionTaxonomy(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.format = source["format"];
+	        this.format_note = source["format_note"];
+	        this.language_scope = source["language_scope"];
+	        this.language_note = source["language_note"];
+	        this.online = source["online"];
+	        this.online_note = source["online_note"];
+	        this.hoster_tier = source["hoster_tier"];
+	        this.hoster_note = source["hoster_note"];
+	        this.dlc_note = source["dlc_note"];
+	        this.trusted_source = source["trusted_source"];
+	    }
+	}
 	export class SyncResult {
 	    source_id: string;
 	    items_count: number;
@@ -889,6 +926,51 @@ export namespace sources {
 	        this.started_at = source["started_at"];
 	        this.finished_at = source["finished_at"];
 	    }
+	}
+
+}
+
+export namespace updater {
+	
+	export class PreparedUpdate {
+	    version: string;
+	    tag: string;
+	    file_path: string;
+	    sha256: string;
+	    mandatory?: boolean;
+	    changelog?: serverclient.ChangelogEntry[];
+	
+	    static createFrom(source: any = {}) {
+	        return new PreparedUpdate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.version = source["version"];
+	        this.tag = source["tag"];
+	        this.file_path = source["file_path"];
+	        this.sha256 = source["sha256"];
+	        this.mandatory = source["mandatory"];
+	        this.changelog = this.convertValues(source["changelog"], serverclient.ChangelogEntry);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

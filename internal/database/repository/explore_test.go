@@ -380,3 +380,83 @@ func TestListExploreSearchRankingExactPrefixPopularity(t *testing.T) {
 		t.Fatalf("busca somente-com-fontes = %+v err=%v, want [10]", only.Items, err)
 	}
 }
+
+func TestListExploreWeeklyTrendingAndFallback(t *testing.T) {
+	db, ctx := openDB(t)
+	defer db.Close()
+	catalog := repository.NewCatalog(db)
+
+	seedExplore(t, ctx, catalog, []repository.CatalogGame{
+		{SteamAppID: 10, Title: "Legacy Top", Slug: "legacy-top", NormalizedName: "legacy top", CoverURL: "c10", GenresJSON: `[]`, PopularityScore: 50000, TrendingRank: 0},
+		{SteamAppID: 20, Title: "Weekly Two", Slug: "weekly-two", NormalizedName: "weekly two", CoverURL: "c20", GenresJSON: `[]`, PopularityScore: 100, TrendingRank: 2},
+		{SteamAppID: 30, Title: "Weekly One", Slug: "weekly-one", NormalizedName: "weekly one", CoverURL: "c30", GenresJSON: `[]`, PopularityScore: 50, TrendingRank: 1},
+	})
+
+	for _, sortBy := range []string{"trending", ""} {
+		page, err := catalog.ListExplore(ctx, repository.ExploreQuery{SortBy: sortBy, Limit: 10})
+		if err != nil {
+			t.Fatalf("sort=%q: %v", sortBy, err)
+		}
+		if got := exploreIDs(page.Items); !equalIDs(got, []int64{30, 20, 10}) {
+			t.Errorf("sort=%q ordem = %v, want [30 20 10]", sortBy, got)
+		}
+	}
+
+	// "popular" ignora trending_rank e ordena estritamente por popularidade.
+	pop, err := catalog.ListExplore(ctx, repository.ExploreQuery{SortBy: "popular", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := exploreIDs(pop.Items); !equalIDs(got, []int64{10, 20, 30}) {
+		t.Errorf("popular = %v, want [10 20 30]", got)
+	}
+
+	// Sem nenhum jogo com trending_rank > 0, "trending" cai para popularidade DESC.
+	dbFallback, ctxFallback := openDB(t)
+	defer dbFallback.Close()
+	catFallback := repository.NewCatalog(dbFallback)
+	seedExplore(t, ctxFallback, catFallback, []repository.CatalogGame{
+		{SteamAppID: 1, Title: "Less Popular", Slug: "less", NormalizedName: "less", CoverURL: "c1", GenresJSON: `[]`, PopularityScore: 10},
+		{SteamAppID: 2, Title: "Most Popular", Slug: "most", NormalizedName: "most", CoverURL: "c2", GenresJSON: `[]`, PopularityScore: 999},
+	})
+	fbPage, err := catFallback.ListExplore(ctxFallback, repository.ExploreQuery{SortBy: "trending", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := exploreIDs(fbPage.Items); !equalIDs(got, []int64{2, 1}) {
+		t.Errorf("fallback trending = %v, want [2 1]", got)
+	}
+}
+
+func TestSimilarGamesRankingAndExcludesSelf(t *testing.T) {
+	db, ctx := openDB(t)
+	defer db.Close()
+	sources := repository.NewSources(db)
+	catalog := repository.NewCatalog(db)
+
+	y2020 := int64(2020)
+	y2022 := int64(2022)
+	y2010 := int64(2010)
+	seedExplore(t, ctx, catalog, []repository.CatalogGame{
+		{SteamAppID: 100, Title: "Target RPG", Slug: "target", NormalizedName: "target rpg", GenresJSON: `["RPG","Ação"]`, Developer: "Studio Alpha", ReleaseYear: &y2020, PopularityScore: 500},
+		{SteamAppID: 200, Title: "Closest Peer", Slug: "closest", NormalizedName: "closest peer", GenresJSON: `["RPG","Ação"]`, Developer: "Studio Alpha", ReleaseYear: &y2022, PopularityScore: 100},
+		{SteamAppID: 300, Title: "One Genre Old", Slug: "old", NormalizedName: "one genre old", GenresJSON: `["RPG"]`, Developer: "Studio Beta", ReleaseYear: &y2010, PopularityScore: 999},
+		{SteamAppID: 400, Title: "Unrelated Sports", Slug: "sports", NormalizedName: "unrelated sports", GenresJSON: `["Esportes"]`, Developer: "Studio Gamma", ReleaseYear: &y2020, PopularityScore: 99999},
+	})
+	src := &repository.Source{Name: "AlphaSrc", URL: "https://example.invalid/a.json", Enabled: true}
+	if err := sources.Create(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	linkSourceItem(t, ctx, sources, src.ID, "closest peer", 200)
+
+	sim, err := catalog.SimilarGames(ctx, 100, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := exploreIDs(sim); !equalIDs(got, []int64{200, 300}) {
+		t.Fatalf("similares = %v, want [200 300] (sem self 100 e sem unrelated 400)", got)
+	}
+	if sim[0].ActiveSources != 1 {
+		t.Errorf("sim[0].ActiveSources = %d, want 1", sim[0].ActiveSources)
+	}
+}

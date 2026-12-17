@@ -180,3 +180,38 @@ func TestCatalogLibraryDownloadsRepositories(t *testing.T) {
 		t.Errorf("após Delete, err=%v, want ErrNotFound", err)
 	}
 }
+
+func TestItemsByAppIDOrderedByUploadDateDesc(t *testing.T) {
+	db, ctx := openDB(t)
+	defer db.Close()
+	sources := repository.NewSources(db)
+
+	src := &repository.Source{Name: "SteamRip", URL: "https://example.invalid/sr.json", Enabled: true}
+	if err := sources.Create(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	appID := int64(427520)
+	items := []repository.SourceItem{
+		{RawTitle: "Factorio Antigo", NormalizedTitle: "factorio", SteamAppID: &appID, URIsJSON: `["https://gofile.io/d/1"]`, UploadDate: "2024-01-10"},
+		{RawTitle: "Factorio Sem Data", NormalizedTitle: "factorio", SteamAppID: &appID, URIsJSON: `["https://gofile.io/d/2"]`, UploadDate: ""},
+		{RawTitle: "Factorio Mais Novo", NormalizedTitle: "factorio", SteamAppID: &appID, URIsJSON: `["https://gofile.io/d/3"]`, UploadDate: "2026-12-01T10:00:00.000Z"},
+		{RawTitle: "Factorio Medio", NormalizedTitle: "factorio", SteamAppID: &appID, URIsJSON: `["https://gofile.io/d/4"]`, UploadDate: "15/06/2025"},
+	}
+	if err := sources.UpsertItems(ctx, src.ID, items); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := sources.ItemsByAppID(ctx, appID)
+	if err != nil {
+		t.Fatalf("ItemsByAppID: %v", err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("len = %d, want 4", len(got))
+	}
+	wantOrder := []string{"Factorio Mais Novo", "Factorio Medio", "Factorio Antigo", "Factorio Sem Data"}
+	for i, want := range wantOrder {
+		if got[i].RawTitle != want {
+			t.Errorf("pos %d = %q, want %q", i, got[i].RawTitle, want)
+		}
+	}
+}

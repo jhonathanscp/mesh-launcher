@@ -10,6 +10,14 @@ export function AddSource(arg1, arg2) {
   return window['go']['main']['App']['AddSource'](arg1, arg2);
 }
 
+export function ApplyPreparedUpdate() {
+  return window['go']['main']['App']['ApplyPreparedUpdate']();
+}
+
+export function ApplySourceChanges(arg1, arg2) {
+  return window['go']['main']['App']['ApplySourceChanges'](arg1, arg2);
+}
+
 export function BackupSaveNow(arg1) {
   return window['go']['main']['App']['BackupSaveNow'](arg1);
 }
@@ -50,12 +58,20 @@ export function GetExploreSources() {
   return window['go']['main']['App']['GetExploreSources']();
 }
 
+export function GetPreparedUpdate() {
+  return window['go']['main']['App']['GetPreparedUpdate']();
+}
+
 export function GetRunningGameAppID() {
   return window['go']['main']['App']['GetRunningGameAppID']();
 }
 
 export function GetSessionStatus() {
   return window['go']['main']['App']['GetSessionStatus']();
+}
+
+export function GetSimilarGames(arg1, arg2) {
+  return window['go']['main']['App']['GetSimilarGames'](arg1, arg2);
 }
 
 export function GetSyncStatus() {
@@ -176,6 +192,10 @@ export function SelectJSONFile() {
 
 export function SetCurrentRoute(arg1, arg2) {
   return window['go']['main']['App']['SetCurrentRoute'](arg1, arg2);
+}
+
+export function SetInstanceLock(arg1) {
+  return window['go']['main']['App']['SetInstanceLock'](arg1);
 }
 
 export function SetServerMirrorEnabled(arg1, arg2, arg3, arg4) {

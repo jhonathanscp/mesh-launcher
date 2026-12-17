@@ -123,6 +123,7 @@ export interface ExploreGame {
   banner_url: string;
   genres: string[];
   popularity_score: number;
+  trending_rank?: number;
   release_year?: number;
   save_paths_win: string[];
   save_paths_linux: string[];
@@ -178,6 +179,8 @@ export interface CatalogGame {
   slug: string;
   cover_url: string;
   banner_url: string;
+  trailer_url?: string;
+  trailer_thumb_url?: string;
   screenshots_json: string;
   description: string;
   developer: string;
@@ -188,11 +191,25 @@ export interface CatalogGame {
   updated_at: string;
 }
 
+export interface OptionTaxonomy {
+  format?: string;
+  format_note?: string;
+  language_scope?: string;
+  language_note?: string;
+  online: boolean;
+  online_note?: string;
+  hoster_tier?: "recommended" | "standard" | "p2p" | "debrid" | string;
+  hoster_note?: string;
+  dlc_note?: string;
+  trusted_source: boolean;
+}
+
 export interface GameDetail {
   steam_app_id: number;
   catalog?: CatalogGame;
   normalized_title?: string;
   options: SourceItem[];
+  taxonomies?: Record<string, OptionTaxonomy>;
 }
 
 // --- Etapa 2: downloads ---
@@ -319,10 +336,15 @@ interface WailsAppBindings {
     mirrorURL: string,
     enabled: boolean,
   ): Promise<Source>;
+  ApplySourceChanges(
+    mirrors: MirrorToggleChange[],
+    locals: LocalToggleChange[],
+  ): Promise<void>;
   SelectJSONFile(): Promise<string>;
   ImportLocalSource(name: string, filePath: string): Promise<Source>;
   SearchCatalog(query: string): Promise<CatalogSearchResult[]>;
   GetCatalogGameDetails(steamAppID: number): Promise<GameDetail>;
+  GetSimilarGames(steamAppID: number, limit: number): Promise<ExploreGame[]>;
   // Etapa 2 — downloads
   StartDownload(
     title: string,
@@ -379,6 +401,8 @@ interface WailsAppBindings {
   RestoreCloudSave(appID: number, snapshotID: string): Promise<void>;
   // Etapa 6 — atualização do launcher
   CheckLauncherUpdate(): Promise<LauncherUpdate>;
+  GetPreparedUpdate(): Promise<PreparedUpdate | null>;
+  ApplyPreparedUpdate(): Promise<void>;
 }
 
 export interface SaveConflict {
@@ -399,6 +423,15 @@ export interface LauncherUpdate {
   latest_version: string;
   tag: string;
   url?: string;
+  changelog?: Array<{ type: string; description: string }>;
+}
+
+export interface PreparedUpdate {
+  version: string;
+  tag: string;
+  file_path: string;
+  sha256: string;
+  mandatory?: boolean;
   changelog?: Array<{ type: string; description: string }>;
 }
 
@@ -528,6 +561,18 @@ export async function listServerMirrors(): Promise<ServerMirror[]> {
   return getBindings().ListServerMirrors();
 }
 
+export interface MirrorToggleChange {
+  slug: string;
+  name: string;
+  mirror_url: string;
+  enabled: boolean;
+}
+
+export interface LocalToggleChange {
+  id: string;
+  enabled: boolean;
+}
+
 export async function setServerMirrorEnabled(
   slug: string,
   name: string,
@@ -535,6 +580,22 @@ export async function setServerMirrorEnabled(
   enabled: boolean,
 ): Promise<Source> {
   return getBindings().SetServerMirrorEnabled(slug, name, mirrorURL, enabled);
+}
+
+export async function applySourceChanges(
+  mirrors: MirrorToggleChange[],
+  locals: LocalToggleChange[],
+): Promise<void> {
+  const bindings = getBindings();
+  if (typeof bindings.ApplySourceChanges === "function") {
+    return bindings.ApplySourceChanges(mirrors, locals);
+  }
+  for (const m of mirrors) {
+    await bindings.SetServerMirrorEnabled(m.slug, m.name, m.mirror_url, m.enabled);
+  }
+  for (const l of locals) {
+    await bindings.ToggleSource(l.id, l.enabled);
+  }
 }
 
 export async function selectJSONFile(): Promise<string> {
@@ -551,6 +612,14 @@ export async function searchCatalog(query: string): Promise<CatalogSearchResult[
 
 export async function getCatalogGameDetails(steamAppID: number): Promise<GameDetail> {
   return getBindings().GetCatalogGameDetails(steamAppID);
+}
+
+export async function getSimilarGames(steamAppID: number, limit = 6): Promise<ExploreGame[]> {
+  const bindings = getBindings();
+  if (typeof bindings.GetSimilarGames !== "function") {
+    return [];
+  }
+  return bindings.GetSimilarGames(steamAppID, limit);
 }
 
 // --- Etapa 2 ---
@@ -722,6 +791,18 @@ export async function checkLauncherUpdate(): Promise<LauncherUpdate> {
   return getBindings().CheckLauncherUpdate();
 }
 
+export async function getPreparedUpdate(): Promise<PreparedUpdate | null> {
+  const bindings = getBindings();
+  if (typeof bindings.GetPreparedUpdate !== "function") {
+    return null;
+  }
+  return bindings.GetPreparedUpdate();
+}
+
+export async function applyPreparedUpdate(): Promise<void> {
+  return getBindings().ApplyPreparedUpdate();
+}
+
 // --- Eventos (downloads) — sempre via useEffect com cleanup (EventsOff) ---
 export const DOWNLOADS_PROGRESS_EVENT = "downloads:progress";
 export const DOWNLOADS_COMPLETED_EVENT = "downloads:completed";
@@ -781,7 +862,12 @@ export function onDownloadsCompleted(callback: (progress: DownloadProgress) => v
 export const SOURCES_SYNC_STARTED_EVENT = "sources:sync-started";
 export const SOURCES_SYNC_PROGRESS_EVENT = "sources:sync-progress";
 export const SOURCES_SYNC_FINISHED_EVENT = "sources:sync-finished";
+export const SOURCES_CHANGED_EVENT = "sources:changed";
 export const AUTH_SESSION_EXPIRED_EVENT = "auth:session-expired";
+
+export function onSourcesChanged(callback: () => void): () => void {
+  return onWailsEvent(SOURCES_CHANGED_EVENT, () => callback());
+}
 
 export function onSourcesSyncStarted(callback: (event: SyncEvent) => void): () => void {
   return onWailsEvent(SOURCES_SYNC_STARTED_EVENT, (data) => callback(data as SyncEvent));
@@ -797,6 +883,15 @@ export function onSourcesSyncFinished(callback: (event: SyncEvent) => void): () 
 
 export const CATALOG_SYNC_STARTED_EVENT = "catalog:sync-started";
 export const CATALOG_SYNC_FINISHED_EVENT = "catalog:sync-finished";
+export const UPDATER_READY_EVENT = "updater:ready";
+
+export function onUpdaterReady(callback: (update: PreparedUpdate) => void): () => void {
+  return onWailsEvent(UPDATER_READY_EVENT, (data) => {
+    if (data && typeof data === "object") {
+      callback(data as PreparedUpdate);
+    }
+  });
+}
 
 export function onCatalogSyncStarted(callback: (event: CatalogSyncEvent) => void): () => void {
   return onWailsEvent(CATALOG_SYNC_STARTED_EVENT, (data) => callback(data as CatalogSyncEvent));

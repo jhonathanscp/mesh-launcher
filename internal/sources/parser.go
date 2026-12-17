@@ -152,6 +152,10 @@ func HostLabel(rawURL string) string {
 		return "VikingFile"
 	case host == "mediafire.com" || strings.HasSuffix(host, ".mediafire.com"):
 		return "MediaFire"
+	case strings.Contains(host, "fuckingfast"):
+		return "FuckingFast"
+	case strings.Contains(host, "rootz"):
+		return "Rootz"
 	default:
 		return "HTTP Direto"
 	}
@@ -173,7 +177,12 @@ func ClassifyURI(raw string) (ClassifiedURI, bool) {
 		if strings.HasSuffix(strings.ToLower(u.Path), ".torrent") {
 			return ClassifiedURI{URI: raw, Protocol: ProtocolTorrent, Label: "Torrent"}, true
 		}
-		return ClassifiedURI{URI: raw, Protocol: ProtocolHTTP, Label: "HTTP • " + HostLabel(raw)}, true
+		hoster := HostLabel(raw)
+		label := "HTTP • " + hoster
+		if hoster == "HTTP Direto" {
+			label = "HTTP Direto"
+		}
+		return ClassifiedURI{URI: raw, Protocol: ProtocolHTTP, Label: label}, true
 	default:
 		return ClassifiedURI{}, false
 	}

@@ -1,0 +1,1 @@
+ALTER TABLE downloads ADD COLUMN pause_reason TEXT NOT NULL DEFAULT '';

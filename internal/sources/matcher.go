@@ -11,7 +11,7 @@ import (
 // MatcherVersion é a versão do algoritmo de matching. Ao subir, o
 // re-matching completo roda na próxima abertura (ver EnsureMatcherVersion
 // no syncer), mesmo que todas as fontes respondam 304.
-const MatcherVersion = 2
+const MatcherVersion = 3
 
 // matcherVersionMetaKey é a chave em catalog_meta com a versão aplicada.
 const matcherVersionMetaKey = "matcher_version"
@@ -33,6 +33,9 @@ var editionSuffixes = []string{
 	"digital deluxe",
 	"deluxe edition",
 	"gold edition",
+	"ultimate bundle",
+	"complete bundle",
+	"deluxe bundle",
 	"remastered",
 	"goty",
 }
@@ -169,7 +172,7 @@ func (m *CatalogMatcher) matchExact(cleanKey string) int64 {
 // prefixo e similaridade controlada (só títulos longos).
 func (m *CatalogMatcher) Match(rawTitle string) int64 {
 	clean := CleanReleaseTitle(rawTitle)
-	key := basicNormalize(clean)
+	key := NormalizeTitle(rawTitle)
 	if key == "" {
 		return 0
 	}
@@ -190,7 +193,7 @@ func (m *CatalogMatcher) Match(rawTitle string) int64 {
 	}
 	// Camada 4a — parte principal antes de separador de subtítulo.
 	for _, prefix := range subtitlePrefixes(clean) {
-		prefix = basicNormalize(prefix)
+		prefix = NormalizeTitle(prefix)
 		if prefix == "" {
 			continue
 		}

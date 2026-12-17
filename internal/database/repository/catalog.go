@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sort"
 	"strings"
 	"unicode"
 )
@@ -18,13 +19,13 @@ func NewCatalog(db *sql.DB) *CatalogRepository { return &CatalogRepository{db: d
 
 const catalogColumns = `steam_app_id, title, slug, cover_url, banner_url, screenshots_json,
 	description, developer, release_year, genres_json, save_paths_win_json, save_paths_linux_json,
-	normalized_name, header_url, popularity_score, updated_at`
+	normalized_name, header_url, popularity_score, trending_rank, trailer_url, trailer_thumb_url, updated_at`
 
 func scanCatalog(g *CatalogGame, scan func(...any) error) error {
 	var year sql.NullInt64
 	if err := scan(&g.SteamAppID, &g.Title, &g.Slug, &g.CoverURL, &g.BannerURL, &g.ScreenshotsJSON,
 		&g.Description, &g.Developer, &year, &g.GenresJSON, &g.SavePathsWinJSON, &g.SavePathsLinuxJSON,
-		&g.NormalizedName, &g.HeaderURL, &g.PopularityScore, &g.UpdatedAt); err != nil {
+		&g.NormalizedName, &g.HeaderURL, &g.PopularityScore, &g.TrendingRank, &g.TrailerURL, &g.TrailerThumbURL, &g.UpdatedAt); err != nil {
 		return err
 	}
 	if year.Valid {
@@ -61,7 +62,8 @@ func (r *CatalogRepository) Upsert(ctx context.Context, g *CatalogGame) error {
 	_, err := r.db.ExecContext(ctx, catalogUpsertQuery,
 		g.SteamAppID, g.Title, g.Slug, g.CoverURL, g.BannerURL, g.ScreenshotsJSON,
 		g.Description, g.Developer, nullInt64(g.ReleaseYear), g.GenresJSON,
-		g.SavePathsWinJSON, g.SavePathsLinuxJSON, g.NormalizedName, g.HeaderURL, g.PopularityScore, g.UpdatedAt)
+		g.SavePathsWinJSON, g.SavePathsLinuxJSON, g.NormalizedName, g.HeaderURL,
+		g.PopularityScore, g.TrendingRank, g.TrailerURL, g.TrailerThumbURL, g.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("repository: upsert catalog %d: %w", g.SteamAppID, err)
 	}
@@ -74,19 +76,22 @@ func (r *CatalogRepository) Upsert(ctx context.Context, g *CatalogGame) error {
 const catalogUpsertQuery = `
 		INSERT INTO catalog_cache(steam_app_id, title, slug, cover_url, banner_url, screenshots_json,
 			description, developer, release_year, genres_json, save_paths_win_json, save_paths_linux_json,
-			normalized_name, header_url, popularity_score, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			normalized_name, header_url, popularity_score, trending_rank, trailer_url, trailer_thumb_url, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(steam_app_id) DO UPDATE SET
 			title = excluded.title, slug = excluded.slug, cover_url = excluded.cover_url,
 			banner_url = excluded.banner_url,
 			screenshots_json = CASE WHEN excluded.screenshots_json <> '[]' THEN excluded.screenshots_json ELSE catalog_cache.screenshots_json END,
 			description = CASE WHEN excluded.description <> '' THEN excluded.description ELSE catalog_cache.description END,
-			developer = excluded.developer,
+			developer = CASE WHEN excluded.developer <> '' THEN excluded.developer ELSE catalog_cache.developer END,
 			release_year = excluded.release_year, genres_json = excluded.genres_json,
 			save_paths_win_json = excluded.save_paths_win_json,
 			save_paths_linux_json = excluded.save_paths_linux_json,
 			normalized_name = excluded.normalized_name, header_url = excluded.header_url,
-			popularity_score = excluded.popularity_score, updated_at = excluded.updated_at`
+			popularity_score = excluded.popularity_score, trending_rank = excluded.trending_rank,
+			trailer_url = CASE WHEN excluded.trailer_url <> '' THEN excluded.trailer_url ELSE catalog_cache.trailer_url END,
+			trailer_thumb_url = CASE WHEN excluded.trailer_thumb_url <> '' THEN excluded.trailer_thumb_url ELSE catalog_cache.trailer_thumb_url END,
+			updated_at = excluded.updated_at`
 
 func catalogArgs(g *CatalogGame) []any {
 	if g.UpdatedAt == "" {
@@ -106,7 +111,8 @@ func catalogArgs(g *CatalogGame) []any {
 	}
 	return []any{g.SteamAppID, g.Title, g.Slug, g.CoverURL, g.BannerURL, g.ScreenshotsJSON,
 		g.Description, g.Developer, nullInt64(g.ReleaseYear), g.GenresJSON,
-		g.SavePathsWinJSON, g.SavePathsLinuxJSON, g.NormalizedName, g.HeaderURL, g.PopularityScore, g.UpdatedAt}
+		g.SavePathsWinJSON, g.SavePathsLinuxJSON, g.NormalizedName, g.HeaderURL,
+		g.PopularityScore, g.TrendingRank, g.TrailerURL, g.TrailerThumbURL, g.UpdatedAt}
 }
 
 // UpsertBatch grava vários jogos em uma única transação (resolução em lote).
@@ -306,12 +312,17 @@ func (r *CatalogRepository) ListCatalogTitleRows(ctx context.Context) ([]Catalog
 	return out, rows.Err()
 }
 
-// UpdateCatalogDetails salva descrição/screenshots carregados sob demanda
-// (GET /catalog/{appId}) no cache local.
-func (r *CatalogRepository) UpdateCatalogDetails(ctx context.Context, steamAppID int64, description, screenshotsJSON string) error {
-	res, err := r.db.ExecContext(ctx,
-		"UPDATE catalog_cache SET description = ?, screenshots_json = ? WHERE steam_app_id = ?",
-		description, screenshotsJSON, steamAppID)
+// UpdateCatalogDetails salva descrição, screenshots e trailer carregados
+// sob demanda (GET /catalog/{appId}) no cache local.
+func (r *CatalogRepository) UpdateCatalogDetails(ctx context.Context, steamAppID int64, description, screenshotsJSON, trailerURL, trailerThumbURL string) error {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE catalog_cache
+		SET description = ?,
+			screenshots_json = ?,
+			trailer_url = CASE WHEN ? <> '' THEN ? ELSE trailer_url END,
+			trailer_thumb_url = CASE WHEN ? <> '' THEN ? ELSE trailer_thumb_url END
+		WHERE steam_app_id = ?`,
+		description, screenshotsJSON, trailerURL, trailerURL, trailerThumbURL, trailerThumbURL, steamAppID)
 	if err != nil {
 		return err
 	}
@@ -319,9 +330,14 @@ func (r *CatalogRepository) UpdateCatalogDetails(ctx context.Context, steamAppID
 }
 
 // exploreOrderBy devolve a cláusula ORDER BY (estática) do sort selecionado;
-// valores desconhecidos caem para "popular".
+// padrão (vazio ou "trending") ordena pelos destaques semanais com fallback
+// natural para popularidade; valores desconhecidos caem para "popular".
 func exploreOrderBy(sortBy string) string {
 	switch sortBy {
+	case "trending", "":
+		return "CASE WHEN g.trending_rank > 0 THEN 0 ELSE 1 END ASC, g.trending_rank ASC, " +
+			"g.popularity_score DESC, active_sources_count DESC, " +
+			"CASE WHEN g.cover_url <> '' THEN 1 ELSE 0 END DESC, g.title COLLATE NOCASE ASC"
 	case "sources":
 		return "active_sources_count DESC, g.popularity_score DESC, g.title COLLATE NOCASE ASC"
 	case "recent":
@@ -491,7 +507,7 @@ func (r *CatalogRepository) ListExplore(ctx context.Context, q ExploreQuery) (Ex
 	//   cada faixa, popularidade DESC, fontes ativas DESC, BM25 ASC, nome ASC.
 	orderSQL := "ORDER BY " + exploreOrderBy(q.SortBy)
 	var orderArgs []any
-	if strings.TrimSpace(q.Query) != "" && joinFTS != "" && (q.SortBy == "" || q.SortBy == "popular") {
+	if strings.TrimSpace(q.Query) != "" && joinFTS != "" && (q.SortBy == "" || q.SortBy == "popular" || q.SortBy == "trending") {
 		norm := normalizeKey(q.Query)
 		orderSQL = `ORDER BY
 			CASE WHEN g.normalized_name = ? THEN 0
@@ -504,7 +520,7 @@ func (r *CatalogRepository) ListExplore(ctx context.Context, q ExploreQuery) (Ex
 
 	listSQL := `
 		SELECT g.steam_app_id, g.title, g.normalized_name, g.cover_url, g.header_url, g.banner_url,
-			g.genres_json, g.popularity_score, g.release_year, g.save_paths_win_json, g.save_paths_linux_json, g.updated_at,
+			g.genres_json, g.popularity_score, g.trending_rank, g.release_year, g.save_paths_win_json, g.save_paths_linux_json, g.updated_at,
 			(SELECT COUNT(DISTINCT si.source_id) FROM source_items si JOIN sources s ON s.id = si.source_id
 				WHERE si.steam_app_id = g.steam_app_id AND s.enabled = 1) AS active_sources_count,
 			(SELECT COUNT(*) FROM source_items si JOIN sources s ON s.id = si.source_id
@@ -525,7 +541,7 @@ func (r *CatalogRepository) ListExplore(ctx context.Context, q ExploreQuery) (Ex
 		var year sql.NullInt64
 		var genresJSON, winJSON, linuxJSON string
 		if err := rows.Scan(&g.SteamAppID, &g.Name, &g.NormalizedName, &g.CoverURL, &g.HeaderURL, &g.BannerURL,
-			&genresJSON, &g.PopularityScore, &year, &winJSON, &linuxJSON, &g.UpdatedAt,
+			&genresJSON, &g.PopularityScore, &g.TrendingRank, &year, &winJSON, &linuxJSON, &g.UpdatedAt,
 			&g.ActiveSources, &g.ActiveOptions); err != nil {
 			return ExplorePage{}, err
 		}
@@ -550,4 +566,149 @@ func decodeStringArray(jsonText string) []string {
 		return []string{}
 	}
 	return out
+}
+
+// SimilarGames calcula recomendações locais em catalog_cache por gêneros,
+// desenvolvedor, disponibilidade em fontes ativas e ano próximo (sem rede).
+func (r *CatalogRepository) SimilarGames(ctx context.Context, appID int64, limit int) ([]ExploreGame, error) {
+	if appID == 0 {
+		return []ExploreGame{}, nil
+	}
+	if limit <= 0 {
+		limit = 6
+	}
+	if limit > 12 {
+		limit = 12
+	}
+
+	target, err := r.GetByAppID(ctx, appID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return []ExploreGame{}, nil
+		}
+		return nil, fmt.Errorf("repository: jogo base similares %d: %w", appID, err)
+	}
+
+	targetGenres := map[string]bool{}
+	for _, g := range decodeStringArray(target.GenresJSON) {
+		if norm := strings.ToLower(strings.TrimSpace(g)); norm != "" {
+			targetGenres[norm] = true
+		}
+	}
+	targetDev := strings.ToLower(strings.TrimSpace(target.Developer))
+
+	// Contagem de fontes/opções ativas em uma query agregada única.
+	type srcStats struct {
+		sources int
+		options int
+	}
+	statsByApp := map[int64]srcStats{}
+	statRows, err := r.db.QueryContext(ctx, `
+		SELECT si.steam_app_id, COUNT(DISTINCT si.source_id), COUNT(*)
+		FROM source_items si
+		JOIN sources s ON s.id = si.source_id
+		WHERE si.steam_app_id IS NOT NULL AND s.enabled = 1
+		GROUP BY si.steam_app_id`)
+	if err != nil {
+		return nil, fmt.Errorf("repository: fontes para similares: %w", err)
+	}
+	for statRows.Next() {
+		var id int64
+		var st srcStats
+		if err := statRows.Scan(&id, &st.sources, &st.options); err != nil {
+			statRows.Close()
+			return nil, err
+		}
+		statsByApp[id] = st
+	}
+	if err := statRows.Err(); err != nil {
+		statRows.Close()
+		return nil, err
+	}
+	statRows.Close()
+
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT steam_app_id, title, normalized_name, cover_url, header_url, banner_url,
+			genres_json, popularity_score, trending_rank, release_year, developer, updated_at
+		FROM catalog_cache
+		WHERE steam_app_id <> ?`, appID)
+	if err != nil {
+		return nil, fmt.Errorf("repository: listar candidatos similares: %w", err)
+	}
+	defer rows.Close()
+
+	type scoredCandidate struct {
+		game  ExploreGame
+		score int
+	}
+	candidates := []scoredCandidate{}
+	hasAffinityBasis := len(targetGenres) > 0 || targetDev != ""
+
+	for rows.Next() {
+		var g ExploreGame
+		var year sql.NullInt64
+		var genresJSON, dev string
+		if err := rows.Scan(&g.SteamAppID, &g.Name, &g.NormalizedName, &g.CoverURL, &g.HeaderURL, &g.BannerURL,
+			&genresJSON, &g.PopularityScore, &g.TrendingRank, &year, &dev, &g.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if year.Valid {
+			v := year.Int64
+			g.ReleaseYear = &v
+		}
+		g.Genres = decodeStringArray(genresJSON)
+		g.SavePathsWin = []string{}
+		g.SavePathsLinux = []string{}
+		if st, ok := statsByApp[g.SteamAppID]; ok {
+			g.ActiveSources = st.sources
+			g.ActiveOptions = st.options
+		}
+
+		affinity := 0
+		for _, genre := range g.Genres {
+			if targetGenres[strings.ToLower(strings.TrimSpace(genre))] {
+				affinity += 3
+			}
+		}
+		if targetDev != "" && strings.ToLower(strings.TrimSpace(dev)) == targetDev {
+			affinity += 4
+		}
+		if hasAffinityBasis && affinity == 0 {
+			continue
+		}
+
+		totalScore := affinity
+		if g.ActiveSources > 0 {
+			totalScore += 2
+		}
+		if target.ReleaseYear != nil && g.ReleaseYear != nil {
+			diff := *target.ReleaseYear - *g.ReleaseYear
+			if diff >= -4 && diff <= 4 {
+				totalScore += 1
+			}
+		}
+		candidates = append(candidates, scoredCandidate{game: g, score: totalScore})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].score != candidates[j].score {
+			return candidates[i].score > candidates[j].score
+		}
+		if candidates[i].game.PopularityScore != candidates[j].game.PopularityScore {
+			return candidates[i].game.PopularityScore > candidates[j].game.PopularityScore
+		}
+		return strings.ToLower(candidates[i].game.Name) < strings.ToLower(candidates[j].game.Name)
+	})
+
+	if len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+	out := make([]ExploreGame, 0, len(candidates))
+	for _, c := range candidates {
+		out = append(out, c.game)
+	}
+	return out, nil
 }

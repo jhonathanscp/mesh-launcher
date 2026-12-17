@@ -39,6 +39,12 @@ func baseCatalog() []repository.CatalogTitleRow {
 		catalogRow(1174180, "Red Dead Redemption 2", 98),
 		catalogRow(1817070, "Marvel's Spider-Man Remastered", 88),
 		catalogRow(2327840, "Marvel's Spider-Man", 86),
+		catalogRow(427520, "Factorio", 99),
+		catalogRow(1799840, "Queen's Domain", 20),
+		catalogRow(1484900, "Hoa", 30),
+		catalogRow(239030, "Papers, Please", 85),
+		catalogRow(3527290, "PEAK", 65),
+		catalogRow(2868840, "Stellaris", 82),
 	}
 }
 
@@ -58,6 +64,20 @@ func TestCatalogMatcherPositiveCases(t *testing.T) {
 		{"Portal", 400},
 		{"Portal 2", 620},
 		{"Resident Evil 2", 883710},
+		// Casos reais da auditoria multi-fonte (Item 5).
+		{"Factorio 2.0.73", 427520},
+		{"Factorio 1.1.104", 427520},
+		{"Factorio v2.1.24+DLC", 427520},
+		{"Factorio v.2.0.77 [Папка игры (Steam)] (2020)", 427520},
+		{"Factorio v.1.1.104 [GOG] (2020) Лицензия", 427520},
+		{"Factorio Free Download (v2.0.73)", 427520},
+		{"Factorio – v2.1.25 (Build 88022) + Space Age DLC + Bonus Soundtracks", 427520},
+		{"Queen's Domain v.1.01.08 [Архив] (2026)", 1799840},
+		{"Hoa v. 1.03 [GOG] (2021) Лицензия", 1484900},
+		{"Papers, Please 1.4.11 Modification version: 0.1.2", 239030},
+		{"PEAK 2.6.b", 3527290},
+		{"Stellaris Ultimate Bundle Free Download (v4.6.0)", 2868840},
+		{"Cyberpunk 2077 Build 23102026Версия модификации:  0.2.2-beta", 1091500},
 	}
 	for _, tc := range cases {
 		if got := matcher.Match(tc.raw); got != tc.want {
@@ -218,8 +238,8 @@ func TestEnsureMatcherVersionRematchesAfter304(t *testing.T) {
 		t.Errorf("normalized_title renovado = %q, want stray", normalized)
 	}
 	savedVersion, found, err := catalogRepo.GetCatalogMeta(ctx, "matcher_version")
-	if err != nil || !found || savedVersion != "2" {
-		t.Errorf("matcher_version salva = %q found=%v err=%v, want 2", savedVersion, found, err)
+	if err != nil || !found || savedVersion != "3" {
+		t.Errorf("matcher_version salva = %q found=%v err=%v, want 3", savedVersion, found, err)
 	}
 	// Segunda chamada: versão já atual, nada novo a vincular.
 	again, err := syncer.RematchUnlinked(ctx)

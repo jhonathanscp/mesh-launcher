@@ -53,6 +53,9 @@ type CatalogGame struct {
 	NormalizedName  string  `json:"normalized_name"`
 	HeaderURL       string  `json:"header_url"`
 	PopularityScore float64 `json:"popularity_score"`
+	TrendingRank    int     `json:"trending_rank"`
+	TrailerURL      string  `json:"trailer_url"`
+	TrailerThumbURL string  `json:"trailer_thumb_url"`
 	UpdatedAt       string  `json:"updated_at"`
 }
 
@@ -76,6 +79,7 @@ type ExploreGame struct {
 	BannerURL       string   `json:"banner_url"`
 	Genres          []string `json:"genres"`
 	PopularityScore float64  `json:"popularity_score"`
+	TrendingRank    int      `json:"trending_rank"`
 	ReleaseYear     *int64   `json:"release_year,omitempty"`
 	SavePathsWin    []string `json:"save_paths_win"`
 	SavePathsLinux  []string `json:"save_paths_linux"`
@@ -98,7 +102,7 @@ type ExploreQuery struct {
 	YearTo   int
 	// OnlyCloudSave: somente jogos com save_paths não-vazio no SO atual.
 	OnlyCloudSave bool
-	// SortBy: "popular" (padrão) | "sources" | "recent" | "alpha".
+	// SortBy: "trending" (padrão semanal) | "popular" | "sources" | "recent" | "alpha".
 	SortBy string
 	Limit  int
 	Offset int
@@ -154,12 +158,20 @@ type Download struct {
 	TotalBytes      int64  `json:"total_bytes"`
 	DownloadedBytes int64  `json:"downloaded_bytes"`
 	ErrorMessage    string `json:"error_message"`
-	Protocol        string `json:"protocol"`     // torrent | http
-	ResolvedURL     string `json:"resolved_url"` // URL direta após o resolvedor do hoster
-	Filename        string `json:"filename"`     // nome real do arquivo sendo baixado
+	PauseReason     string `json:"pause_reason,omitempty"` // "" | "user" | "game"
+	Protocol        string `json:"protocol"`               // torrent | http
+	ResolvedURL     string `json:"resolved_url"`           // URL direta após o resolvedor do hoster
+	Filename        string `json:"filename"`               // nome real do arquivo sendo baixado
 	CreatedAt       string `json:"created_at"`
 	UpdatedAt       string `json:"updated_at"`
 }
+
+// Motivos de pausa persistidos em downloads.pause_reason.
+const (
+	PauseReasonNone = ""
+	PauseReasonUser = "user"
+	PauseReasonGame = "game"
+)
 
 // CatalogSearchResult é um grupo da busca unificada: um jogo (por
 // steam_app_id ou, sem resolução, por normalized_title) com todos os

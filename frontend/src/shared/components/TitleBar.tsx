@@ -1,13 +1,10 @@
-import { useEffect, useState, type CSSProperties } from "react";
-import { ArrowDown, Download, Minus, Square, X } from "lucide-react";
+import type { CSSProperties } from "react";
+import { ArrowDown, Minus, Square, X } from "lucide-react";
 import { MeshLogo } from "./Logo";
 import {
-  checkLauncherUpdate,
   hideToTray,
-  openExternal,
   windowMinimize,
   windowToggleMaximize,
-  type LauncherUpdate,
   type ServerHealth,
 } from "../wails";
 import { formatSpeed } from "../utils/format";
@@ -28,23 +25,7 @@ interface TitleBarProps {
  * servidor em tempo real, velocidade agregada e controles de janela.
  */
 export function TitleBar({ health, healthError, downloadSpeedBPS }: TitleBarProps) {
-  const [update, setUpdate] = useState<LauncherUpdate | null>(null);
-
-  // Verificação discreta de atualização no startup (GET /releases/latest).
-  useEffect(() => {
-    let cancelled = false;
-    checkLauncherUpdate()
-      .then((info) => {
-        if (!cancelled && info.available) setUpdate(info);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   const online = health?.status === "ok";
-  // Texto único e limpo (sem o enum cru "connected"/database anexado).
   const statusText = online
     ? "Servidor conectado"
     : healthError
@@ -67,19 +48,6 @@ export function TitleBar({ health, healthError, downloadSpeedBPS }: TitleBarProp
       </div>
 
       <div className="flex items-center gap-gutter-md" style={noDragRegion}>
-        {update && update.latest_version !== "0.0.0" && (
-          <button
-            type="button"
-            title={`Versão ${update.latest_version} disponível${update.tag ? ` (${update.tag})` : ""}`}
-            onClick={() => {
-              if (update.url) void openExternal(update.url).catch(() => undefined);
-            }}
-            className="inline-flex items-center gap-1 rounded-sm border border-primary-glow/50 bg-primary/30 px-2 py-0.5 text-label-sm font-semibold text-secondary-soft transition-colors hover:bg-primary/50"
-          >
-            <Download size={12} aria-hidden="true" />
-            Atualização {update.latest_version}
-          </button>
-        )}
         {downloadSpeedBPS > 0 && (
           <span className="hidden items-center gap-1 rounded-sm border border-mesh-border bg-surface-variant px-2 py-0.5 font-mono text-mono-sm text-secondary-soft tabular-nums sm:inline-flex">
             <ArrowDown size={12} aria-hidden="true" />

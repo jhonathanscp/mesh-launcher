@@ -67,6 +67,7 @@ func CleanReleaseTitle(raw string) string {
 	s = removeBracketedBlocks(s)
 	s = cutExtrasSuffix(s)
 	s = cutRepackGroupSuffix(s)
+	s = modVersionRe.ReplaceAllString(s, " ")
 	s = promoPhraseRe.ReplaceAllString(s, " ")
 	s = gotyEditionRe.ReplaceAllString(s, " ")
 	s = allDlcsRe.ReplaceAllString(s, " ")
@@ -80,19 +81,25 @@ var (
 	gotyEditionRe  = regexp.MustCompile(`(?i)\bgoty(\s+edition)?\b`)
 	allDlcsRe      = regexp.MustCompile(`(?i)\ball\s+dlcs?\b`)
 	multiTokenRe   = regexp.MustCompile(`^multi(\d+)?$`)
-	versionTokenRe = regexp.MustCompile(`^v\d+(\.\d+)*$`)
+	versionTokenRe = regexp.MustCompile(`^v\.?\d+(\.\d+)*[a-z]?$`)
 
-	// Fatias de extras: "+ All DLCs", "+ Bonus", "+ OST", "Incl. ...",
-	// "Including ...", "With All DLCs" encerram o título base.
-	plusExtrasRe = regexp.MustCompile(`\s\+\s*`)
+	// Fatias de extras: "+ All DLCs", "+DLC", "+ Bonus", "+ OST", "+Unrated",
+	// "Incl. ...", "Including ...", "With All DLCs" encerram o título base.
+	plusExtrasRe = regexp.MustCompile(`(?i)(?:\s\+\s*|\+\s*(?:all\s+)?dlcs?\b|\+\s*unrated\b|\+\s*bonus\b|\+\s*ost\b)`)
 	inclExtrasRe = regexp.MustCompile(`(?i)\s+(incl\.?|including|with\s+all\s+dlcs?)\b`)
 
-	// Versões soltas em qualquer posição ("v1.5#368", "Build 1491.50",
-	// "Rev. 3", "HotFix #1.1", "Patch 4").
-	looseVersionRe = regexp.MustCompile(`(?i)(?:\bv\d+(?:\.\d+)*[a-z0-9]*(?:\s*#\s*\d+)?\b|\b(?:build|update|rev\.?|revision|patch)\s*\d+(?:\.\d+)*[a-z0-9]*\b|\bhotfix\b(?:\s*#?\s*\d+(?:\.\d+)*)?\b)`)
+	// Versões soltas em qualquer posição ("v1.5#368", "v.1.01.08", "v. 1.03",
+	// "v.6624722", "v.12.12.04.15P", "v.CL22266", "v.102263+3065",
+	// "v.1.0.1158.16_v7", "v.UE.4.27.0_1.5.7", "Build 1491.50",
+	// "1.1.2p1.84573", "1.0.6c", "2.6.b", "Rev. 3", "HotFix #1.1", "Patch 4").
+	looseVersionRe = regexp.MustCompile(`(?i)(?:\bv\.ue\.\d+(?:[._]\d+)*\b|\bv\.cl\d+\b|\bv\.\s*\d+(?:[._]\d+)*(?:[a-z0-9_]*)(?:\+\d+)?(?:\s*#\s*\d+)?\b|\bv\d+(?:\.\d+)+(?:[a-z0-9_]*)(?:\+\d+)?(?:\s*#\s*\d+)?\b|\bv\d+(?:#\s*\d+)?\b|\b\d+\.\d+(?:\.\d+)*(?:[a-z]\d+(?:\.\d+)*|\.?[a-z])?\b|\b(?:build|update|rev\.?|revision|patch)\s*\d+(?:\.\d+)*[a-z0-9-]*|\bhotfix\b(?:\s*#?\s*\d+(?:\.\d+)*)?)`)
+
+	// Sufixo de versão de modificação em russo/inglês (ex.: "Версия модификации: 0.2.2-beta",
+	// "Modification version: 0.1.2", "Modification version: Build 20260929-1516").
+	modVersionRe = regexp.MustCompile(`(?i)(?:версия\s+модификации|modification\s+version)\s*:?\s*(?:build\s*)?[\d.a-z_-]+`)
 
 	// Frases promocionais/de cena (ordem: mais longas primeiro).
-	promoPhraseRe = regexp.MustCompile(`(?i)\b(?:free\s+game\s+download|free\s+download|free\s+pc\s+game|free\s+game|pre[-\s]?installed|full\s+game|full\s+version|pc\s+game|pc\s+download|direct\s+download|fitgirl\s+repack|dodi\s+repack|online[-\s]?fix|no[-\s]?dvd|steam\s*rip|fitgirl|dodi|steamrip|elamigos|kaos|xatab|chovka|gog|repack|portable|crackfix|denuvoless|p2p|codex|rune|tenoke|empress|skidrow|plaza|flt|razor1911|goldberg|insaneramzes)\b`)
+	promoPhraseRe = regexp.MustCompile(`(?i)(?:\bfree\s+game\s+download\b|\bfree\s+download\b|\bfree\s+pc\s+game\b|\bfree\s+game\b|\bpre[-\s]?installed\b|\bfull\s+game\b|\bfull\s+version\b|\bpc\s+game\b|\bpc\s+download\b|\bpc\s+recompiled?\b|\bxbox\s+series\s+recompile\b|\bdirect\s+download\b|\bfitgirl\s+repack\b|\bdodi\s+repack\b|\bonline[-\s]?fix\b|\bno[-\s]?dvd\b|\bdrm[-\s]?free\b|\bwindows\s+7\s+fix\b|\bfast\s+install\b|\bslow\s+install\b|\bsteam\s*rip\b|\bfitgirl\b|\bdodi\b|\bsteamrip\b|\belamigos\b|\bkaos\b|\bxatab\b|\bchovka\b|\bgog\b|\brepack(?:\s+(?:by|от)\s+\S+)?\b|\bportable\b|\bcrackfix\b|\bdenuvoless\b|\bp2p\b|\bcodex\b|\brune\b|\btenoke\b|\bempress\b|\bskidrow\b|\bplaza\b|\bflt\b|\brazor1911\b|\bgoldberg\b|\binsaneramzes\b|\bлицензия\b|\bpc\s*\|\s*)`)
 )
 
 // cutExtrasSuffix corta o título no primeiro marcador de extras.
@@ -136,6 +143,7 @@ var droppedTokens = map[string]bool{
 	"razor1911":    true,
 	"denuvoless":   true,
 	"crackfix":     true,
+	"лицензия":     true,
 }
 
 // repackGroups são reconhecidos como início de sufixo após separador.

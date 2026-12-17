@@ -23,7 +23,11 @@ func platformStartProcess(exe string, args []string, dir string) (int, error) {
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("iniciar processo: %w", err)
 	}
-	return cmd.Process.Pid, nil
+	pid := cmd.Process.Pid
+	go func() {
+		_ = cmd.Wait()
+	}()
+	return pid, nil
 }
 
 // parseProcStat extrai (pid, ppid) de uma linha de /proc/{pid}/stat.

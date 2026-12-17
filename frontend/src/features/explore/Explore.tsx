@@ -7,7 +7,7 @@ import {
   type ExploreSourceOption,
 } from "../../shared/wails";
 import { DropdownSelect, PrimaryButton, SecondaryButton, Switch } from "../../shared/components/controls";
-import { errorMessage, resetMainScroll } from "../../shared/utils/format";
+import { countActiveExploreFilters, errorMessage, resetMainScroll } from "../../shared/utils/format";
 
 const GENRES = ["Todos", "RPG", "Ação", "Aventura", "Indie", "Estratégia", "Simulação", "Esportes"] as const;
 
@@ -136,6 +136,7 @@ export function Explore({
   const [sourceOptions, setSourceOptions] = useState<ExploreSourceOption[]>([]);
 
   const searchRef = useRef<HTMLInputElement>(null);
+  const isFirstScrollEffectRef = useRef(true);
 
   // Debounce da busca (250ms) + atalho Ctrl+K.
   useEffect(() => {
@@ -154,8 +155,13 @@ export function Explore({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Trocar de página ou de qualquer filtro volta ao topo do container único.
+  // Trocar de página ou de qualquer filtro volta ao topo do container único
+  // (ignora montagem inicial para não anular preservação de scroll).
   useEffect(() => {
+    if (isFirstScrollEffectRef.current) {
+      isFirstScrollEffectRef.current = false;
+      return;
+    }
     resetMainScroll();
   }, [pageIndex, debouncedQuery, genre, onlyWithSources, sourceId, protocol, yearRange, onlyCloudSave, sortBy]);
 
@@ -219,16 +225,16 @@ export function Explore({
     onlyCloudSave ||
     onlyWithSources ||
     genre !== "Todos";
-  const activeFilterCount = [
-    debouncedQuery.trim() !== "",
-    genre !== "Todos",
+  const activeFilterCount = countActiveExploreFilters({
+    query: debouncedQuery,
+    genre,
     onlyWithSources,
-    sourceId !== "",
-    protocol !== "",
-    yearRange !== "",
+    sourceId,
+    protocol,
+    yearRange,
     onlyCloudSave,
-    sortBy !== "popular",
-  ].filter(Boolean).length;
+    sortBy,
+  });
 
   return (
     <div className="flex flex-col gap-gutter-2xl">
@@ -307,6 +313,7 @@ export function Explore({
           onChange={onSortByChange}
           ariaLabel="Ordenação"
           options={[
+            { value: "trending", label: "Em alta esta semana" },
             { value: "popular", label: "Mais populares" },
             { value: "sources", label: "Mais fontes" },
             { value: "recent", label: "Mais recentes" },

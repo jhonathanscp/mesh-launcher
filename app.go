@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -26,6 +27,8 @@ import (
 	"github.com/jhonathanscp/mesh-launcher/internal/savesync"
 	"github.com/jhonathanscp/mesh-launcher/internal/serverclient"
 	"github.com/jhonathanscp/mesh-launcher/internal/sources"
+	"github.com/jhonathanscp/mesh-launcher/internal/sysmem"
+	"github.com/jhonathanscp/mesh-launcher/internal/updater"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -46,16 +49,19 @@ type App struct {
 	torrentProvider downloader.DownloadProvider
 	gameRunner      *runner.Runner
 	saveSyncer      *savesync.Syncer
+	updaterMgr      *updater.Manager
+	instLock        *instanceLock
 
 	// catalogMu serializa as sincronizações incrementais do catálogo
 	// (startup/login/SyncAllSources compartilham a mesma execução).
 	catalogMu sync.Mutex
 
 	// Rota corrente reportada pelo frontend (para descarregar/restaurar a UI).
-	routeMu     sync.Mutex
-	currentURL  string
-	currentView string
-	uiUnloaded  bool
+	routeMu       sync.Mutex
+	currentURL    string
+	currentView   string
+	uiUnloaded    bool
+	trayTrimTimer *time.Timer
 
 	shutdownOnce sync.Once
 }
@@ -64,6 +70,11 @@ type App struct {
 // sincronizador de fontes e motor de downloads) acontece em startup.
 func NewApp() *App {
 	return &App{}
+}
+
+// SetInstanceLock associa o lock de instância única para liberação limpa no QuitApp.
+func (a *App) SetInstanceLock(lock *instanceLock) {
+	a.instLock = lock
 }
 
 // eventEmitter adapta runtime.EventsEmit à interface consumida por internal/.
@@ -130,11 +141,26 @@ func (a *App) startup(ctx context.Context) {
 
 	a.saveSyncer = savesync.NewSyncer(a.library, a.catalog, a.client, eventEmitter{ctx: ctx})
 	a.gameRunner = runner.New(a.library, a.client, a.saveSyncer, eventEmitter{ctx: ctx})
+	a.gameRunner.OnStart = func(_ int64) {
+		if ctrl, ok := a.torrentProvider.(downloader.GamePauseController); ok && a.torrentProvider != nil {
+			_ = ctrl.PauseAllForGame(a.appCtx())
+		}
+		a.HideToTray()
+	}
+	a.gameRunner.OnStop = func(_ int64) {
+		a.showFromTray()
+		if ctrl, ok := a.torrentProvider.(downloader.GamePauseController); ok && a.torrentProvider != nil {
+			_ = ctrl.ResumeAutoPaused(a.appCtx())
+		}
+	}
 
 	a.syncer = sources.NewSyncer(a.sources, a.catalog).
 		WithEventEmitter(eventEmitter{ctx: ctx}).
 		WithTokenProvider(a.client)
 	a.syncer.SetServerBaseURL(cfgMgr.Config().ServerURL)
+
+	a.updaterMgr = updater.NewManager(a.client, "", eventEmitter{ctx: ctx})
+	a.updaterMgr.StartBackgroundCheck(ctx, currentVersion, 4*time.Second)
 
 	torrentProvider := downloader.NewTorrentProvider(a.downloads, cfgMgr, eventEmitter{ctx: ctx})
 	httpProvider := downloader.NewHTTPProvider(a.downloads, eventEmitter{ctx: ctx}, func() string {
@@ -176,6 +202,12 @@ func (a *App) shutdown(ctx context.Context) {
 // OnShutdown do Wails e pelo item "Sair" da bandeja).
 func (a *App) closeResources() {
 	a.shutdownOnce.Do(func() {
+		a.routeMu.Lock()
+		if a.trayTrimTimer != nil {
+			a.trayTrimTimer.Stop()
+			a.trayTrimTimer = nil
+		}
+		a.routeMu.Unlock()
 		if a.gameRunner != nil {
 			_ = a.gameRunner.Close()
 		}
@@ -184,6 +216,9 @@ func (a *App) closeResources() {
 		}
 		if a.db != nil {
 			a.db.Close()
+		}
+		if a.instLock != nil {
+			a.instLock.Release()
 		}
 	})
 }
@@ -278,7 +313,11 @@ func (a *App) ToggleSource(id string, enabled bool) error {
 		return err
 	}
 	src.Enabled = enabled
-	return a.sources.Update(a.appCtx(), src)
+	if err := a.sources.Update(a.appCtx(), src); err != nil {
+		return err
+	}
+	a.emitEvent(eventSourcesChanged)
+	return nil
 }
 
 // RemoveSource remove a fonte e, em cascade, seus itens indexados.
@@ -398,10 +437,18 @@ func (a *App) ImportLocalSource(name, filePath string) (repository.Source, error
 const (
 	eventCatalogSyncStarted  = "catalog:sync-started"
 	eventCatalogSyncFinished = "catalog:sync-finished"
+	eventSourcesChanged      = "sources:changed"
 
 	catalogMetaSinceKey = "catalog_last_synced_at"
 	catalogMetaETagKey  = "catalog_etag"
 )
+
+func (a *App) emitEvent(name string, data ...any) {
+	if a.ctx == nil {
+		return
+	}
+	eventEmitter{ctx: a.ctx}.Emit(name, data...)
+}
 
 // CatalogSyncEvent é o payload de catalog:sync-started/finished.
 type CatalogSyncEvent struct {
@@ -514,6 +561,7 @@ func catalogGameFromSyncItem(item serverclient.CatalogSyncItem) repository.Catal
 		NormalizedName:     item.NormalizedName,
 		HeaderURL:          item.HeaderURL,
 		PopularityScore:    item.PopularityScore,
+		TrendingRank:       item.TrendingRank,
 		UpdatedAt:          item.UpdatedAt,
 	}
 }
@@ -674,6 +722,12 @@ func (a *App) ListServerMirrors() ([]ServerMirror, error) {
 			entry.LastSyncedAt = &formatted
 		}
 		if local, ok := byURL[strings.TrimRight(mirrorURL, "/")]; ok {
+			if m.Name != "" && isHostnameSourceName(local.Name, mirrorURL) && local.Name != m.Name {
+				local.Name = m.Name
+				if uerr := a.sources.Update(a.appCtx(), &local); uerr == nil {
+					a.emitEvent(eventSourcesChanged)
+				}
+			}
 			entry.Enabled = local.Enabled
 			entry.SourceID = local.ID
 			entry.LocalItems = local.ItemsCount
@@ -698,31 +752,119 @@ func (a *App) SetServerMirrorEnabled(slug, name, mirrorURL string, enabled bool)
 	if a.syncer == nil {
 		return repository.Source{}, fmt.Errorf("mesh-launcher: sincronizador não inicializado")
 	}
-	slug = strings.TrimSpace(slug)
-	name = strings.TrimSpace(name)
-	mirrorURL = strings.TrimRight(strings.TrimSpace(mirrorURL), "/")
-	if slug == "" || name == "" || mirrorURL == "" {
-		return repository.Source{}, fmt.Errorf("mesh-launcher: espelho do servidor inválido (slug/nome/URL vazios)")
-	}
-	if !sameServerHost(mirrorURL, a.client.BaseURL()) {
-		return repository.Source{}, fmt.Errorf("mesh-launcher: URL do espelho %q não pertence ao servidor configurado", mirrorURL)
-	}
 
-	existing, err := a.sources.GetByURL(a.appCtx(), mirrorURL)
-	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+	src, shouldSync, err := a.persistMirrorToggle(a.appCtx(), MirrorToggleChange{
+		Slug:      slug,
+		Name:      name,
+		MirrorURL: mirrorURL,
+		Enabled:   enabled,
+	})
+	if err != nil {
 		return repository.Source{}, err
 	}
+	a.emitEvent(eventSourcesChanged)
 
-	if !enabled {
+	if shouldSync {
+		a.syncSourcesAsync([]string{src.ID})
+	}
+	if src.ID == "" {
+		return src, nil
+	}
+	saved, err := a.sources.GetByID(a.appCtx(), src.ID)
+	if err != nil {
+		return src, nil
+	}
+	return *saved, nil
+}
+
+// MirrorToggleChange representa uma alteração pendente em espelho do servidor.
+type MirrorToggleChange struct {
+	Slug      string `json:"slug"`
+	Name      string `json:"name"`
+	MirrorURL string `json:"mirror_url"`
+	Enabled   bool   `json:"enabled"`
+}
+
+// LocalToggleChange representa uma alteração pendente em fonte local/manual.
+type LocalToggleChange struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+}
+
+// ApplySourceChanges persiste um lote de alterações de fontes/espelhos sem
+// disparar múltiplos ciclos de UI e sincroniza em uma única fila apenas os
+// espelhos/fontes recém-ativados.
+func (a *App) ApplySourceChanges(mirrors []MirrorToggleChange, locals []LocalToggleChange) error {
+	if err := a.requireSources(); err != nil {
+		return err
+	}
+	if len(mirrors) == 0 && len(locals) == 0 {
+		return nil
+	}
+	if len(mirrors) > 0 {
+		if err := a.requireAuth(); err != nil {
+			return err
+		}
+		if a.syncer == nil {
+			return fmt.Errorf("mesh-launcher: sincronizador não inicializado")
+		}
+	}
+
+	ctx := a.appCtx()
+	var toSync []string
+
+	for _, ch := range mirrors {
+		src, shouldSync, err := a.persistMirrorToggle(ctx, ch)
+		if err != nil {
+			return err
+		}
+		if shouldSync && src.ID != "" {
+			toSync = append(toSync, src.ID)
+		}
+	}
+	for _, ch := range locals {
+		src, err := a.sources.GetByID(ctx, ch.ID)
+		if err != nil {
+			return err
+		}
+		src.Enabled = ch.Enabled
+		if err := a.sources.Update(ctx, src); err != nil {
+			return err
+		}
+	}
+
+	a.emitEvent(eventSourcesChanged)
+	if len(toSync) > 0 && a.syncer != nil {
+		a.syncSourcesAsync(toSync)
+	}
+	return nil
+}
+
+func (a *App) persistMirrorToggle(ctx context.Context, ch MirrorToggleChange) (repository.Source, bool, error) {
+	slug := strings.TrimSpace(ch.Slug)
+	name := strings.TrimSpace(ch.Name)
+	mirrorURL := strings.TrimRight(strings.TrimSpace(ch.MirrorURL), "/")
+	if slug == "" || name == "" || mirrorURL == "" {
+		return repository.Source{}, false, fmt.Errorf("mesh-launcher: espelho do servidor inválido (slug/nome/URL vazios)")
+	}
+	if !sameServerHost(mirrorURL, a.client.BaseURL()) {
+		return repository.Source{}, false, fmt.Errorf("mesh-launcher: URL do espelho %q não pertence ao servidor configurado", mirrorURL)
+	}
+
+	existing, err := a.sources.GetByURL(ctx, mirrorURL)
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return repository.Source{}, false, err
+	}
+
+	if !ch.Enabled {
 		if existing == nil {
-			// Já ausente/desativada: nada a fazer (idempotente).
-			return repository.Source{}, nil
+			return repository.Source{}, false, nil
 		}
 		existing.Enabled = false
-		if err := a.sources.Update(a.appCtx(), existing); err != nil {
-			return repository.Source{}, err
+		if err := a.sources.Update(ctx, existing); err != nil {
+			return repository.Source{}, false, err
 		}
-		return *existing, nil
+		return *existing, false, nil
 	}
 
 	var src repository.Source
@@ -730,36 +872,50 @@ func (a *App) SetServerMirrorEnabled(slug, name, mirrorURL string, enabled bool)
 		src = *existing
 		src.Name = name
 		src.Enabled = true
-		if err := a.sources.Update(a.appCtx(), &src); err != nil {
-			return repository.Source{}, err
+		if err := a.sources.Update(ctx, &src); err != nil {
+			return repository.Source{}, false, err
 		}
 	} else {
 		src = repository.Source{Name: name, URL: mirrorURL, Enabled: true}
-		if err := a.sources.Create(a.appCtx(), &src); err != nil {
-			return repository.Source{}, err
+		if err := a.sources.Create(ctx, &src); err != nil {
+			return repository.Source{}, false, err
 		}
 	}
+	return src, true, nil
+}
 
-	// Sincroniza a fonte ativada imediatamente, sem bloquear o toggle.
-	savedID := src.ID
+func (a *App) syncSourcesAsync(ids []string) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("mesh-launcher: panic ao sincronizar espelho ativado %s: %v", savedID, r)
+				log.Printf("mesh-launcher: panic ao sincronizar fontes: %v", r)
 			}
 		}()
 		ctx := a.appCtx()
 		_ = a.syncer.WaitForIdle(ctx)
-		if _, serr := a.syncer.SyncSourceByID(ctx, savedID); serr != nil {
-			_ = a.handleAuthError(serr)
+		for _, id := range ids {
+			if _, serr := a.syncer.SyncSourceByID(ctx, id); serr != nil {
+				_ = a.handleAuthError(serr)
+			}
 		}
 	}()
+}
 
-	saved, err := a.sources.GetByID(a.appCtx(), src.ID)
-	if err != nil {
-		return src, nil
+// isHostnameSourceName detecta nomes locais salvos apenas como domínio (ex.:
+// "mesh.dinolabz.duckdns.org") para reconciliar automaticamente com o nome
+// oficial do espelho no servidor.
+func isHostnameSourceName(name, rawURL string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return true
 	}
-	return *saved, nil
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	normName := strings.TrimPrefix(strings.ToLower(trimmed), "www.")
+	return host != "" && normName == host
 }
 
 // sameServerHost compara esquema + host efetivo (porta padrão por esquema).
@@ -798,21 +954,62 @@ func (a *App) SearchCatalog(query string) ([]repository.CatalogSearchResult, err
 	return a.sources.SearchUnified(a.appCtx(), query, 100)
 }
 
+// CatalogGameDetail estende repository.GameDetail com a taxonomia Hydra
+// classificada localmente por opção/URI (`"{item.id}:{uri}"`).
+type CatalogGameDetail struct {
+	repository.GameDetail
+	Taxonomies map[string]sources.OptionTaxonomy `json:"taxonomies,omitempty"`
+}
+
+func (a *App) enrichGameDetail(ctx context.Context, detail repository.GameDetail) CatalogGameDetail {
+	out := CatalogGameDetail{GameDetail: detail}
+	if len(detail.Options) == 0 {
+		return out
+	}
+	sourceMap := map[string]string{}
+	if list, err := a.sources.List(ctx); err == nil {
+		for _, s := range list {
+			sourceMap[s.ID] = s.Name
+		}
+	}
+	taxonomies := make(map[string]sources.OptionTaxonomy, len(detail.Options))
+	for _, opt := range detail.Options {
+		srcName := sourceMap[opt.SourceID]
+		var uris []string
+		_ = json.Unmarshal([]byte(opt.URIsJSON), &uris)
+		if len(uris) == 0 {
+			taxonomies[fmt.Sprintf("%d:", opt.ID)] = sources.ClassifyOptionTaxonomy(srcName, opt.RawTitle, "", "")
+			continue
+		}
+		for _, rawURI := range uris {
+			classified, ok := sources.ClassifyURI(rawURI)
+			proto, label := "", ""
+			if ok {
+				proto = classified.Protocol
+				label = classified.Label
+			}
+			taxonomies[fmt.Sprintf("%d:%s", opt.ID, rawURI)] = sources.ClassifyOptionTaxonomy(srcName, opt.RawTitle, proto, label)
+		}
+	}
+	out.Taxonomies = taxonomies
+	return out
+}
+
 // GetCatalogGameDetails retorna metadados do cache + opções de download
 // (somente de fontes ATIVAS) de um jogo. Se a descrição ainda não está no
 // cache local, carrega o payload completo sob demanda do servidor
 // (GET /catalog/{appId}) e o persiste para as próximas aberturas.
-func (a *App) GetCatalogGameDetails(steamAppID int64) (repository.GameDetail, error) {
+func (a *App) GetCatalogGameDetails(steamAppID int64) (CatalogGameDetail, error) {
 	if err := a.requireSources(); err != nil {
-		return repository.GameDetail{}, err
+		return CatalogGameDetail{}, err
 	}
 	ctx := a.appCtx()
 	detail, err := a.sources.GetGameDetail(ctx, steamAppID)
 	if err == nil && detail.Catalog != nil && detail.Catalog.Description != "" {
-		return *detail, nil
+		return a.enrichGameDetail(ctx, *detail), nil
 	}
 	if err != nil && !errors.Is(err, repository.ErrNotFound) {
-		return repository.GameDetail{}, err
+		return CatalogGameDetail{}, err
 	}
 
 	if a.client != nil && a.client.HasSession() {
@@ -820,7 +1017,7 @@ func (a *App) GetCatalogGameDetails(steamAppID int64) (repository.GameDetail, er
 		if ferr == nil && full != nil {
 			shots, _ := json.Marshal(nonNilStrings(full.Screenshots))
 			if detail != nil && detail.Catalog != nil {
-				_ = a.catalog.UpdateCatalogDetails(ctx, steamAppID, full.Description, string(shots))
+				_ = a.catalog.UpdateCatalogDetails(ctx, steamAppID, full.Description, string(shots), full.TrailerURL, full.TrailerThumbURL)
 			} else {
 				genres, _ := json.Marshal(nonNilStrings(full.Genres))
 				winPaths, _ := json.Marshal(nonNilStrings(full.SavePathsWin))
@@ -838,13 +1035,15 @@ func (a *App) GetCatalogGameDetails(steamAppID int64) (repository.GameDetail, er
 					GenresJSON:         string(genres),
 					SavePathsWinJSON:   string(winPaths),
 					SavePathsLinuxJSON: string(linuxPaths),
-					NormalizedName:     strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(full.Title))), " "),
+					NormalizedName:     strings.Join(strings.Fields(strings.TrimSpace(strings.ToLower(full.Title))), " "),
 					HeaderURL:          full.BannerURL,
+					TrailerURL:         full.TrailerURL,
+					TrailerThumbURL:    full.TrailerThumbURL,
 					UpdatedAt:          full.UpdatedAt.Format(time.RFC3339),
 				})
 			}
 			if refreshed, rerr := a.sources.GetGameDetail(ctx, steamAppID); rerr == nil {
-				return *refreshed, nil
+				return a.enrichGameDetail(ctx, *refreshed), nil
 			}
 		} else if ferr != nil {
 			_ = a.handleAuthError(ferr)
@@ -852,9 +1051,18 @@ func (a *App) GetCatalogGameDetails(steamAppID int64) (repository.GameDetail, er
 	}
 
 	if err != nil {
-		return repository.GameDetail{}, err
+		return CatalogGameDetail{}, err
 	}
-	return *detail, nil
+	return a.enrichGameDetail(ctx, *detail), nil
+}
+
+// GetSimilarGames calcula recomendações locais em catalog_cache para o
+// jogo aberto (sem chamadas de rede).
+func (a *App) GetSimilarGames(steamAppID int64, limit int) ([]repository.ExploreGame, error) {
+	if a.catalog == nil {
+		return []repository.ExploreGame{}, nil
+	}
+	return a.catalog.SimilarGames(a.appCtx(), steamAppID, limit)
 }
 
 // --- Downloads (Etapa 2) ---
@@ -961,7 +1169,8 @@ func (a *App) HideToTray() {
 }
 
 // handleWindowHide é usado pelo botão esconder da titlebar e pelo fechamento
-// da janela (OnBeforeClose com HideWindowOnClose).
+// da janela (OnBeforeClose com HideWindowOnClose). Apenas aqui (bandeja)
+// aplicamos redução profunda de RAM e suspensão de serviços ociosos.
 func (a *App) handleWindowHide() {
 	if a.ctx == nil {
 		return
@@ -971,9 +1180,29 @@ func (a *App) handleWindowHide() {
 		runtime.WindowExecJS(a.ctx, "window.location.href = 'about:blank';")
 		a.routeMu.Lock()
 		a.uiUnloaded = true
+		if a.trayTrimTimer != nil {
+			a.trayTrimTimer.Stop()
+		}
+		a.trayTrimTimer = time.AfterFunc(400*time.Millisecond, a.suspendIdleServicesOnTray)
 		a.routeMu.Unlock()
 	}
 	runtime.WindowHide(a.ctx)
+}
+
+func (a *App) suspendIdleServicesOnTray() {
+	a.routeMu.Lock()
+	stillUnloaded := a.uiUnloaded
+	a.trayTrimTimer = nil
+	a.routeMu.Unlock()
+	if !stillUnloaded {
+		return
+	}
+	if susp, ok := a.torrentProvider.(downloader.IdleSuspender); ok && a.torrentProvider != nil {
+		_ = susp.SuspendIfIdle()
+	}
+	goruntime.GC()
+	debug.FreeOSMemory()
+	_, _ = sysmem.TrimProcessTree()
 }
 
 // showFromTray restaura a janela a partir do item "Abrir Mesh" da bandeja,
@@ -982,13 +1211,18 @@ func (a *App) showFromTray() {
 	if a.ctx == nil {
 		return
 	}
-	runtime.WindowShow(a.ctx)
 	a.routeMu.Lock()
+	if a.trayTrimTimer != nil {
+		a.trayTrimTimer.Stop()
+		a.trayTrimTimer = nil
+	}
 	unloaded, url := a.uiUnloaded, a.currentURL
 	if unloaded {
 		a.uiUnloaded = false
 	}
 	a.routeMu.Unlock()
+	runtime.WindowUnminimise(a.ctx)
+	runtime.WindowShow(a.ctx)
 	if unloaded && url != "" {
 		runtime.WindowExecJS(a.ctx, "window.location.href = "+strconv.Quote(url)+";")
 	}
@@ -998,6 +1232,7 @@ func (a *App) showFromTray() {
 // banco, sai da bandeja e encerra o Wails.
 func (a *App) QuitApp() {
 	a.closeResources()
+	closePlatformTray()
 	systray.Quit()
 	if a.ctx != nil {
 		runtime.Quit(a.ctx)
@@ -1501,110 +1736,47 @@ type LauncherUpdate struct {
 // precedência menor que a versão final (1.0.0-beta.1 < 1.0.0). Entradas não
 // numéricas caem para comparação de strings normalizadas.
 func compareVersions(a, b string) int {
-	coreA, preA, okA := splitVersion(a)
-	coreB, preB, okB := splitVersion(b)
-	if !okA || !okB {
-		return strings.Compare(normalizeVersion(a), normalizeVersion(b))
-	}
-	if c := compareVersionCore(coreA, coreB); c != 0 {
-		return c
-	}
-	return comparePrerelease(preA, preB)
+	return updater.CompareVersions(a, b)
 }
 
-// splitVersion separa o núcleo numérico (A.B.C) do sufixo de pré-lançamento.
-func splitVersion(v string) ([]int, string, bool) {
-	v = normalizeVersion(v)
-	if v == "" {
-		return nil, "", false
+// GetPreparedUpdate retorna a atualização já baixada e validada em cache
+// (pronta para aplicar ao reiniciar), ou nil.
+func (a *App) GetPreparedUpdate() *updater.PreparedUpdate {
+	if a.updaterMgr == nil {
+		return nil
 	}
-	pre := ""
-	if i := strings.IndexByte(v, '-'); i >= 0 {
-		pre = v[i+1:]
-		v = v[:i]
-		if j := strings.IndexByte(pre, '+'); j >= 0 {
-			pre = pre[:j]
-		}
-	} else if i := strings.IndexByte(v, '+'); i >= 0 {
-		v = v[:i]
-	}
-	var out []int
-	for _, part := range strings.Split(v, ".") {
-		n, err := strconv.Atoi(strings.TrimSpace(part))
-		if err != nil || n < 0 {
-			return nil, "", false
-		}
-		out = append(out, n)
-	}
-	return out, pre, len(out) > 0
+	return a.updaterMgr.Prepared()
 }
 
-func normalizeVersion(v string) string {
-	return strings.TrimPrefix(strings.TrimSpace(v), "v")
-}
-
-func compareVersionCore(a, b []int) int {
-	for i := 0; i < len(a) || i < len(b); i++ {
-		var va, vb int
-		if i < len(a) {
-			va = a[i]
-		}
-		if i < len(b) {
-			vb = b[i]
-		}
-		if va != vb {
-			if va > vb {
-				return 1
-			}
-			return -1
-		}
+// ApplyPreparedUpdate verifica se não há jogo rodando nem downloads ativos,
+// libera o lock de instância, dispara a atualização silenciosa e encerra.
+func (a *App) ApplyPreparedUpdate() error {
+	if a.updaterMgr == nil || a.updaterMgr.Prepared() == nil {
+		return errors.New("Nenhuma atualização pronta para instalar.")
 	}
-	return 0
-}
-
-// comparePrerelease segue a precedência da SemVer 2.0.0: ausência de
-// pré-lançamento é maior que qualquer pré; identificadores numéricos são
-// menores que alfanuméricos e comparados numericamente.
-func comparePrerelease(a, b string) int {
-	if a == "" && b == "" {
-		return 0
+	if a.gameRunner != nil && a.gameRunner.RunningAppID() != 0 {
+		return errors.New("Feche o jogo em execução antes de reiniciar para atualizar.")
 	}
-	if a == "" {
-		return 1
-	}
-	if b == "" {
-		return -1
-	}
-	as := strings.Split(a, ".")
-	bs := strings.Split(b, ".")
-	for i := 0; i < len(as) || i < len(bs); i++ {
-		if i >= len(as) {
-			return -1
-		}
-		if i >= len(bs) {
-			return 1
-		}
-		ai, aErr := strconv.Atoi(as[i])
-		bi, bErr := strconv.Atoi(bs[i])
-		switch {
-		case aErr == nil && bErr == nil:
-			if ai != bi {
-				if ai > bi {
-					return 1
+	if a.torrentProvider != nil {
+		if list, err := a.torrentProvider.List(a.appCtx()); err == nil {
+			for _, item := range list {
+				if item.Status == downloader.StatusDownloading || item.Status == downloader.StatusResolving {
+					return errors.New("Pause ou conclua os downloads em andamento antes de atualizar.")
 				}
-				return -1
-			}
-		case aErr == nil:
-			return -1
-		case bErr == nil:
-			return 1
-		default:
-			if c := strings.Compare(as[i], bs[i]); c != 0 {
-				return c
 			}
 		}
 	}
-	return 0
+	if a.instLock != nil {
+		a.instLock.Release()
+	}
+	if err := a.updaterMgr.Apply(); err != nil {
+		return err
+	}
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		a.QuitApp()
+	}()
+	return nil
 }
 
 // CheckLauncherUpdate consulta GET /api/v1/releases/latest (startup da UI).
@@ -1621,7 +1793,9 @@ func (a *App) CheckLauncherUpdate() (*LauncherUpdate, error) {
 		latest = strings.TrimPrefix(strings.TrimSpace(rel.Tag), "v")
 	}
 	url := ""
-	if rel.Windows != nil {
+	if goruntime.GOOS == "linux" && rel.Linux != nil && rel.Linux.URL != "" {
+		url = rel.Linux.URL
+	} else if rel.Windows != nil {
 		url = rel.Windows.URL
 	}
 	// Só há atualização quando a versão do servidor é ESTRITAMENTE maior

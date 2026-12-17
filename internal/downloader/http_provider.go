@@ -33,11 +33,14 @@ func HTTPDownloadID(rawURL string) string {
 
 // httpEntry é o estado em memória de um download HTTP.
 type httpEntry struct {
-	mu      sync.Mutex
-	progress DownloadProgress
-	cancel   context.CancelFunc
-	running  bool
-	paused   bool // intenção de pausa (distingue cancelamento de erro)
+	mu          sync.Mutex
+	progress    DownloadProgress
+	tracker     *emaSpeedTracker
+	cancel      context.CancelFunc
+	done        chan struct{}
+	running     bool
+	paused      bool   // intenção de pausa (distingue cancelamento de erro)
+	pauseReason string // "user" | "game" | ""
 }
 
 func (e *httpEntry) snapshot() DownloadProgress {
@@ -143,9 +146,16 @@ func (p *HTTPProvider) entryFor(rec *repository.Download) *httpEntry {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if e, ok := p.entries[rec.Infohash]; ok {
+		if e.tracker == nil {
+			e.tracker = newEMASpeedTracker(defaultEMATau)
+		}
 		return e
 	}
-	e := &httpEntry{progress: progressFromRecord(rec)}
+	e := &httpEntry{
+		progress:    progressFromRecord(rec),
+		tracker:     newEMASpeedTracker(defaultEMATau),
+		pauseReason: rec.PauseReason,
+	}
 	p.entries[rec.Infohash] = e
 	return e
 }
@@ -222,9 +232,12 @@ func (p *HTTPProvider) AddMagnet(ctx context.Context, req AddDownloadRequest) (s
 	return id, nil
 }
 
-// Pause pausa de verdade: cancela o contexto do request mantendo o .part
-// em disco e o progresso salvo no SQLite para retomada via Range.
+// Pause cancela o streaming mantendo o arquivo .part para retomada manual ('user').
 func (p *HTTPProvider) Pause(ctx context.Context, infohash string) error {
+	return p.pauseWithReason(ctx, infohash, repository.PauseReasonUser)
+}
+
+func (p *HTTPProvider) pauseWithReason(ctx context.Context, infohash, reason string) error {
 	rec, err := p.repo.GetByInfohash(ctx, infohash)
 	if err != nil {
 		return normNotFound(err)
@@ -235,16 +248,27 @@ func (p *HTTPProvider) Pause(ctx context.Context, infohash string) error {
 	entry := p.entryFor(rec)
 	entry.mu.Lock()
 	entry.paused = true
+	entry.pauseReason = reason
 	cancel := entry.cancel
+	done := entry.done
+	tracker := entry.tracker
 	entry.mu.Unlock()
+	if tracker != nil {
+		tracker.Reset()
+	}
+	// Persistir pause_reason ANTES de cancelar o streaming: o fail() do
+	// goroutine usa UpdateDownloadState que preserva pause_reason quando
+	// status == 'paused'.
+	_ = p.repo.UpdatePauseState(context.Background(), infohash, StatusPaused, reason, "")
 	if cancel != nil {
 		cancel()
 	}
-	// O goroutine do download também persiste "paused" ao notar o
-	// cancelamento; persistir aqui garante o estado mesmo se ele já
-	// tiver terminado entre a busca e o cancelamento. Marcar a
-	// telemetria em memória também evita que um persist periódico do
-	// goroutine regrave "downloading" após a pausa.
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}
 	snap := p.setEntryProgress(entry, func(pr *DownloadProgress) {
 		pr.Status = StatusPaused
 		pr.DownloadSpeedBPS = 0
@@ -252,7 +276,46 @@ func (p *HTTPProvider) Pause(ctx context.Context, infohash string) error {
 	})
 	_ = p.repo.UpdateDownloadState(context.Background(), infohash, StatusPaused,
 		snap.DownloadedBytes, snap.TotalBytes, "", rec.ResolvedURL, firstNonEmpty(snap.Filename, rec.Filename))
+	_ = p.repo.UpdatePauseState(context.Background(), infohash, StatusPaused, reason, "")
 	p.emitUpdated(snap)
+	return nil
+}
+
+// PauseAllForGame pausa todos os downloads HTTP ativos gravando pause_reason='game'.
+func (p *HTTPProvider) PauseAllForGame(ctx context.Context) error {
+	records, err := p.repo.List(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range records {
+		rec := &records[i]
+		if rec.Protocol != ProtocolHTTP {
+			continue
+		}
+		if rec.Status == StatusDownloading || rec.Status == StatusResolving || rec.Status == StatusQueued {
+			if err := p.pauseWithReason(ctx, rec.Infohash, repository.PauseReasonGame); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ResumeAutoPaused retoma apenas downloads HTTP pausados pelo início de jogo.
+func (p *HTTPProvider) ResumeAutoPaused(ctx context.Context) error {
+	records, err := p.repo.ListAutoPaused(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range records {
+		rec := &records[i]
+		if rec.Protocol != ProtocolHTTP {
+			continue
+		}
+		if err := p.Resume(ctx, rec.Infohash); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -271,9 +334,16 @@ func (p *HTTPProvider) Resume(ctx context.Context, infohash string) error {
 	entry := p.entryFor(rec)
 	entry.mu.Lock()
 	running := entry.running
+	tracker := entry.tracker
+	if !running {
+		entry.pauseReason = ""
+	}
 	entry.mu.Unlock()
 	if running {
 		return nil
+	}
+	if tracker != nil {
+		tracker.Reset()
 	}
 	if err := p.repo.UpdateDownloadState(ctx, infohash, StatusResolving,
 		rec.DownloadedBytes, rec.TotalBytes, "", rec.ResolvedURL, rec.Filename); err != nil {
@@ -393,11 +463,16 @@ func (p *HTTPProvider) launch(entry *httpEntry) {
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
 	entry.cancel = cancel
+	entry.done = done
 	entry.running = true
 	entry.paused = false
 	entry.mu.Unlock()
-	go p.run(ctx, entry)
+	go func() {
+		defer close(done)
+		p.run(ctx, entry)
+	}()
 }
 
 func (p *HTTPProvider) emitProgress(snap DownloadProgress) {
@@ -688,7 +763,10 @@ func (p *HTTPProvider) downloadToFile(ctx context.Context, entry *httpEntry, rec
 		downloaded := offset
 		buf := make([]byte, 256<<10)
 		lastEmit := time.Now()
-		lastBytes := downloaded
+		if entry.tracker != nil {
+			entry.tracker.Reset()
+			entry.tracker.Add(lastEmit, downloaded, 0)
+		}
 		var streamErr error
 		for {
 			n, rerr := resp.Body.Read(buf)
@@ -700,13 +778,9 @@ func (p *HTTPProvider) downloadToFile(ctx context.Context, entry *httpEntry, rec
 				downloaded += int64(n)
 				now := time.Now()
 				if now.Sub(lastEmit) >= httpEmitInterval {
-					elapsed := now.Sub(lastEmit).Seconds()
 					var speed int64
-					if elapsed > 0 {
-						speed = int64(float64(downloaded-lastBytes) / elapsed)
-						if speed < 0 {
-							speed = 0
-						}
+					if entry.tracker != nil {
+						speed, _ = entry.tracker.Add(now, downloaded, 0)
 					}
 					snap = p.setEntryProgress(entry, func(pr *DownloadProgress) {
 						pr.DownloadedBytes = downloaded
@@ -716,7 +790,6 @@ func (p *HTTPProvider) downloadToFile(ctx context.Context, entry *httpEntry, rec
 					p.persist(snap, resolved.URL)
 					p.emitProgress(snap)
 					lastEmit = now
-					lastBytes = downloaded
 				} else {
 					entry.mu.Lock()
 					entry.progress.DownloadedBytes = downloaded

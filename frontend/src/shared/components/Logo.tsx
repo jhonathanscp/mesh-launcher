@@ -1,4 +1,4 @@
-/** Nova logo oficial do Mesh (imagem gerada de logo.jpeg, servida em /logo.png). */
+/** Nova logo oficial do Mesh (PNG transparente recortado em /logo.png). */
 export function MeshLogo({ size = 32 }: { size?: number }) {
   return (
     <img
@@ -6,7 +6,7 @@ export function MeshLogo({ size = 32 }: { size?: number }) {
       alt="Mesh"
       width={size}
       height={size}
-      className="shrink-0 rounded-[22%] object-cover"
+      className="shrink-0 object-contain"
     />
   );
 }

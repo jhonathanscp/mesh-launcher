@@ -64,7 +64,7 @@ func main() {
 	// Instância única: como fechar/esconder mantém o processo na bandeja,
 	// abrir o exe de novo NÃO pode criar um segundo processo disputando o
 	// mesmo SQLite/servidor. A segunda instância encerra na hora (a que
-	// já roda continua na bandeja; use "Abrir Mesh" nela).
+	// já roda continua na bandeja; dê duplo clique ou use "Abrir Mesh").
 	lock, acquired := acquireInstanceLock()
 	if !acquired {
 		log.Printf("mesh-launcher: outra instância já está em execução (bandeja); encerrando esta")
@@ -73,6 +73,7 @@ func main() {
 	defer lock.Release()
 
 	app := NewApp()
+	app.SetInstanceLock(lock)
 
 	setupTray(app)
 	defer systray.Quit()
@@ -103,41 +104,4 @@ func main() {
 		os.Exit(1)
 	}
 	log.Printf("mesh-launcher encerrado normalmente")
-}
-
-// setupTray registra a bandeja via systray.Register (compatível com o loop
-// principal do Wails — nunca bloqueia a thread da wails.Run).
-func setupTray(app *App) {
-	systray.Register(func() {
-		if len(trayIconBytes) == 0 {
-			log.Printf("mesh-launcher: ícone da bandeja vazio (build/windows/icon.ico ou build/appicon.png)")
-		} else {
-			// Windows: .ICO válido via trayicon_windows.go; Linux: PNG.
-			systray.SetIcon(trayIconBytes)
-		}
-		systray.SetTitle("Mesh Launcher")
-		systray.SetTooltip("Mesh Launcher")
-
-		mOpen := systray.AddMenuItem("Abrir Mesh", "Mostrar a janela do Mesh Launcher")
-		mPauseAll := systray.AddMenuItem("Pausar Todos os Downloads", "Pausar downloads ativos")
-		mResumeAll := systray.AddMenuItem("Retomar Downloads", "Retomar downloads pausados")
-		systray.AddSeparator()
-		mQuit := systray.AddMenuItem("Sair", "Encerrar o Mesh Launcher")
-
-		watchTrayItem(mOpen, app.showFromTray)
-		watchTrayItem(mPauseAll, func() { _ = app.PauseAllDownloads() })
-		watchTrayItem(mResumeAll, func() { _ = app.ResumeAllDownloads() })
-		watchTrayItem(mQuit, app.QuitApp)
-	}, func() {
-		// onExit da bandeja: os recursos já foram encerrados por QuitApp
-		// ou pelo OnShutdown do Wails (closeResources é idempotente).
-	})
-}
-
-func watchTrayItem(item *systray.MenuItem, fn func()) {
-	go func() {
-		for range item.ClickedCh {
-			fn()
-		}
-	}()
 }

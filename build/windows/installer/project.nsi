@@ -30,6 +30,10 @@ Unicode true
 ####
 ## !define REQUEST_EXECUTION_LEVEL "admin"            # Default "admin"  see also https://nsis.sourceforge.io/Docs/Chapter4.html
 ####
+## Instalação por usuário para permitir auto-update silencioso (/S) sem UAC.
+!define WAILS_INSTALL_SCOPE "user"
+!define REQUEST_EXECUTION_LEVEL "user"
+####
 ## Include the wails tools
 ####
 !include "wails_tools.nsh"
@@ -101,6 +105,21 @@ Section
 
     SetOutPath $INSTDIR
 
+    ; Em atualização silenciosa (/S), aguarda a instância antiga liberar o .exe.
+    IfSilent wait_exit_start wait_exit_done
+    wait_exit_start:
+      StrCpy $0 0
+    wait_exit_loop:
+      IfFileExists "$INSTDIR\${PRODUCT_EXECUTABLE}" 0 wait_exit_done
+      ClearErrors
+      Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
+      IfErrors 0 wait_exit_done
+      IntOp $0 $0 + 1
+      IntCmp $0 25 wait_exit_done
+      Sleep 250
+      Goto wait_exit_loop
+    wait_exit_done:
+
     !insertmacro wails.files
 
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
@@ -110,6 +129,12 @@ Section
     !insertmacro wails.associateCustomProtocols
 
     !insertmacro wails.writeUninstaller
+
+    ; Relança automaticamente ao concluir atualização silenciosa (/S).
+    IfSilent relaunch_silent skip_relaunch
+    relaunch_silent:
+      Exec '"$INSTDIR\${PRODUCT_EXECUTABLE}"'
+    skip_relaunch:
 SectionEnd
 
 Section "uninstall"

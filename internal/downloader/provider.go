@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"sort"
 	"strings"
@@ -97,6 +98,20 @@ type DownloadProgress struct {
 	SourceURL string `json:"source_url,omitempty"`
 	// ETASeconds é -1 quando desconhecido (sem velocidade ou sem total).
 	ETASeconds int64 `json:"eta_seconds"`
+}
+
+// GamePauseController é opcionalmente implementado por providers que
+// suportam pausa automática ao iniciar jogo e retomada exclusiva desses
+// itens ao encerrar a sessão (Item 4).
+type GamePauseController interface {
+	PauseAllForGame(ctx context.Context) error
+	ResumeAutoPaused(ctx context.Context) error
+}
+
+// IdleSuspender é opcionalmente implementado por providers que liberam
+// conexões/estruturas ociosas ao descarregar para a bandeja (Item 6).
+type IdleSuspender interface {
+	SuspendIfIdle() error
 }
 
 // DownloadProvider abstrai o motor de downloads (BitTorrent hoje, HTTP na v2).
@@ -202,60 +217,126 @@ func ComputeETASeconds(downloaded, total, speedBPS int64) int64 {
 	return remaining / speedBPS
 }
 
-// --- velocidade média móvel (janela de 3s) ---
+// --- velocidade suavizada por EMA (tau = 10s, janela efetiva ~15-20s) ---
 
-type speedSample struct {
-	at         time.Time
-	downloaded int64
-	uploaded   int64
+const (
+	defaultEMATau        = 10 * time.Second
+	minEMASampleInterval = 400 * time.Millisecond
+	emaZeroHoldTicks     = 3
+)
+
+// emaSpeedTracker calcula a velocidade média exponencial contínua em B/s.
+// Evita oscilações abruptas no ETA, mantém uma retenção curta em micro-quedas
+// e exige intervalo mínimo entre amostras (sem dupla amostragem via List()).
+type emaSpeedTracker struct {
+	mu          sync.Mutex
+	tau         time.Duration
+	minSampleDt time.Duration
+	hasSample   bool
+	lastAt      time.Time
+	lastDown    int64
+	lastUp      int64
+	downEMA     float64
+	upEMA       float64
+	hasRate     bool
+	idleTicks   int
 }
 
-// speedTracker mantém amostras dos últimos 3s e calcula a média pela janela.
-type speedTracker struct {
-	mu      sync.Mutex
-	window  time.Duration
-	samples []speedSample
+func newEMASpeedTracker(tau time.Duration) *emaSpeedTracker {
+	if tau <= 0 {
+		tau = defaultEMATau
+	}
+	return &emaSpeedTracker{
+		tau:         tau,
+		minSampleDt: minEMASampleInterval,
+	}
 }
 
-func newSpeedTracker(window time.Duration) *speedTracker {
-	return &speedTracker{window: window}
-}
-
-// Add registra uma amostra (totais acumulados) e devolve download/upload B/s.
-func (t *speedTracker) Add(now time.Time, downloaded, uploaded int64) (downBPS, upBPS int64) {
+// Add registra totais acumulados de bytes e devolve download/upload B/s suavizados.
+func (t *emaSpeedTracker) Add(now time.Time, downloaded, uploaded int64) (downBPS, upBPS int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.samples = append(t.samples, speedSample{at: now, downloaded: downloaded, uploaded: uploaded})
-	cutoff := now.Add(-t.window)
-	// Descarta amostras fora da janela, mantendo ao menos duas para a média.
-	drop := len(t.samples) - 2
-	kept := t.samples[:0]
-	for i, smp := range t.samples {
-		if i >= drop || !smp.at.Before(cutoff) {
-			kept = append(kept, smp)
-		}
+	if !t.hasSample {
+		t.hasSample = true
+		t.lastAt = now
+		t.lastDown = downloaded
+		t.lastUp = uploaded
+		return 0, 0
 	}
-	t.samples = kept
 
-	if len(t.samples) < 2 {
-		return 0, 0
+	dt := now.Sub(t.lastAt)
+	if dt < t.minSampleDt {
+		return int64(math.Round(t.downEMA)), int64(math.Round(t.upEMA))
 	}
-	first := t.samples[0]
-	last := t.samples[len(t.samples)-1]
-	secs := last.at.Sub(first.at).Seconds()
-	if secs <= 0 {
-		return 0, 0
+
+	dtSec := dt.Seconds()
+	dDown := downloaded - t.lastDown
+	if dDown < 0 {
+		dDown = 0
 	}
-	down := last.downloaded - first.downloaded
-	up := last.uploaded - first.uploaded
-	if down < 0 {
-		down = 0
+	dUp := uploaded - t.lastUp
+	if dUp < 0 {
+		dUp = 0
 	}
-	if up < 0 {
-		up = 0
+	instDown := float64(dDown) / dtSec
+	instUp := float64(dUp) / dtSec
+
+	t.lastAt = now
+	t.lastDown = downloaded
+	t.lastUp = uploaded
+
+	if dDown == 0 && dUp == 0 {
+		t.idleTicks++
+		if t.idleTicks >= emaZeroHoldTicks {
+			t.downEMA = 0
+			t.upEMA = 0
+		} else if t.hasRate {
+			decay := math.Exp(-dtSec / t.tau.Seconds())
+			t.downEMA *= decay
+			t.upEMA *= decay
+		}
+		return int64(math.Round(t.downEMA)), int64(math.Round(t.upEMA))
 	}
-	return int64(float64(down) / secs), int64(float64(up) / secs)
+
+	t.idleTicks = 0
+	if !t.hasRate {
+		t.downEMA = instDown
+		t.upEMA = instUp
+		t.hasRate = true
+	} else {
+		alpha := 1.0 - math.Exp(-dtSec/t.tau.Seconds())
+		if alpha > 1 {
+			alpha = 1
+		}
+		if alpha < 0 {
+			alpha = 0
+		}
+		t.downEMA += alpha * (instDown - t.downEMA)
+		t.upEMA += alpha * (instUp - t.upEMA)
+	}
+	return int64(math.Round(t.downEMA)), int64(math.Round(t.upEMA))
+}
+
+// Current devolve a última taxa suavizada sem alterar o estado do tracker (read-only).
+func (t *emaSpeedTracker) Current() (downBPS, upBPS int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return int64(math.Round(t.downEMA)), int64(math.Round(t.upEMA))
+}
+
+// Reset zera a janela EMA (chamado em pausa/retomada).
+func (t *emaSpeedTracker) Reset() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.hasSample = false
+	t.lastAt = time.Time{}
+	t.lastDown = 0
+	t.lastUp = 0
+	t.downEMA = 0
+	t.upEMA = 0
+	t.hasRate = false
+	t.idleTicks = 0
 }
 
 // sortedProgresses ordena a telemetria por título (saída estável para a UI).

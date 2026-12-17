@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
-import { Compass, Download, Gamepad2, Network, RefreshCw, Settings, UserRound } from "lucide-react";
+import { Compass, Download, Gamepad2, Network, RefreshCw, RotateCw, Settings, UserRound } from "lucide-react";
 import { MeshLogo } from "./Logo";
-import type { SyncStatus, User } from "../wails";
+import { formatSpeed } from "../utils/format";
+import type { PreparedUpdate, SyncStatus, User } from "../wails";
 
 export type ViewName = "explore" | "library" | "downloads" | "sources" | "settings";
 
@@ -9,9 +10,15 @@ interface SidebarProps {
   view: ViewName;
   onNavigate: (view: ViewName) => void;
   activeDownloads: number;
+  aggregateSpeedBPS?: number;
+  aggregateProgressPercent?: number;
   user: User | null;
   syncStatus?: SyncStatus | null;
   catalogSyncing?: boolean;
+  preparedUpdate?: PreparedUpdate | null;
+  applyingUpdate?: boolean;
+  applyUpdateError?: string | null;
+  onApplyUpdate?: () => void;
 }
 
 function syncIndicatorText(status: SyncStatus): string {
@@ -34,27 +41,56 @@ interface NavItemProps {
   icon: ReactNode;
   label: string;
   badge?: number;
+  pulsing?: boolean;
+  sublabel?: string;
+  progressPercent?: number;
 }
 
-function NavItem({ active, onClick, icon, label, badge }: NavItemProps) {
+function NavItem({ active, onClick, icon, label, badge, pulsing, sublabel, progressPercent }: NavItemProps) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-current={active ? "page" : undefined}
-      className={`flex w-full items-center justify-between rounded-control px-gutter-md py-2.5 text-left transition-colors duration-150 active:scale-[0.98] ${
+      className={`relative flex w-full flex-col overflow-hidden rounded-control px-gutter-md py-2.5 text-left transition-colors duration-150 active:scale-[0.98] ${
         active
           ? "border border-primary-glow/40 bg-primary/20 text-on-surface"
           : "border border-transparent text-on-surface-variant hover:bg-surface-variant hover:text-on-surface"
       }`}
     >
-      <span className="flex items-center gap-gutter-md">
-        <span className={active ? "text-secondary-soft" : undefined}>{icon}</span>
-        <span className="text-label-lg font-semibold">{label}</span>
-      </span>
-      {badge !== undefined && badge > 0 && (
-        <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full border border-primary-glow/40 bg-primary px-1.5 font-mono text-mono-sm text-on-primary tabular-nums">
-          {badge}
+      <div className="flex w-full items-center justify-between gap-2">
+        <span className="flex items-center gap-gutter-md">
+          <span className={`relative ${active ? "text-secondary-soft" : ""}`}>
+            {icon}
+            {pulsing && (
+              <span
+                aria-hidden="true"
+                className="absolute -top-0.5 -right-0.5 h-2 w-2 animate-pulse rounded-full bg-success ring-2 ring-surface"
+              />
+            )}
+          </span>
+          <span className="text-label-lg font-semibold">{label}</span>
+        </span>
+        {badge !== undefined && badge > 0 && (
+          <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full border border-primary-glow/40 bg-primary px-1.5 font-mono text-mono-sm text-on-primary tabular-nums">
+            {badge}
+          </span>
+        )}
+      </div>
+      {sublabel && (
+        <span className="mt-1 pl-8 font-mono text-[11px] leading-none text-secondary-soft tabular-nums">
+          {sublabel}
+        </span>
+      )}
+      {progressPercent !== undefined && progressPercent > 0 && (
+        <span
+          aria-hidden="true"
+          className="absolute right-0 bottom-0 left-0 h-0.5 bg-surface-elevated"
+        >
+          <span
+            className="block h-full bg-primary-glow transition-all duration-300"
+            style={{ width: `${Math.min(100, Math.max(2, progressPercent))}%` }}
+          />
         </span>
       )}
     </button>
@@ -62,7 +98,28 @@ function NavItem({ active, onClick, icon, label, badge }: NavItemProps) {
 }
 
 /** Sidebar persistente (220px, #11111A) com navegação e conta resumida. */
-export function Sidebar({ view, onNavigate, activeDownloads, user, syncStatus, catalogSyncing }: SidebarProps) {
+export function Sidebar({
+  view,
+  onNavigate,
+  activeDownloads,
+  aggregateSpeedBPS = 0,
+  aggregateProgressPercent = 0,
+  user,
+  syncStatus,
+  catalogSyncing,
+  preparedUpdate,
+  applyingUpdate = false,
+  applyUpdateError,
+  onApplyUpdate,
+}: SidebarProps) {
+  const downloadSublabel =
+    activeDownloads > 0
+      ? aggregateSpeedBPS > 0
+        ? `${formatSpeed(aggregateSpeedBPS)}${aggregateProgressPercent > 0 ? ` • ${aggregateProgressPercent}%` : ""}`
+        : aggregateProgressPercent > 0
+          ? `${aggregateProgressPercent}% concluído`
+          : "Transferência ativa"
+      : undefined;
   return (
     <aside className="flex w-[220px] shrink-0 flex-col justify-between border-r border-mesh-border bg-surface">
       <div>
@@ -90,6 +147,9 @@ export function Sidebar({ view, onNavigate, activeDownloads, user, syncStatus, c
             icon={<Download size={20} />}
             label="Downloads"
             badge={activeDownloads}
+            pulsing={activeDownloads > 0}
+            sublabel={downloadSublabel}
+            progressPercent={activeDownloads > 0 ? aggregateProgressPercent : 0}
           />
           <NavItem
             active={view === "sources"}
@@ -113,6 +173,31 @@ export function Sidebar({ view, onNavigate, activeDownloads, user, syncStatus, c
       </div>
 
       <div className="flex flex-col gap-gutter-md border-t border-mesh-border p-gutter-md">
+        {preparedUpdate && (
+          <div
+            role="status"
+            className="flex flex-col gap-1.5 rounded-control border border-primary-glow/40 bg-primary/15 p-2.5"
+          >
+            <p className="text-label-sm font-semibold text-on-surface">
+              Nova versão {preparedUpdate.tag || `v${preparedUpdate.version}`} pronta
+            </p>
+            <p className="text-[11px] leading-snug text-on-surface-variant">
+              Instalador baixado e verificado. Reinicie para aplicar.
+            </p>
+            {applyUpdateError && (
+              <p className="text-[11px] leading-snug text-error">{applyUpdateError}</p>
+            )}
+            <button
+              type="button"
+              disabled={applyingUpdate}
+              onClick={onApplyUpdate}
+              className="mt-0.5 inline-flex items-center justify-center gap-1.5 rounded-sm border border-primary-glow/50 bg-primary px-2.5 py-1.5 text-label-sm font-semibold text-on-primary transition-colors hover:bg-primary-glow disabled:opacity-60"
+            >
+              <RotateCw size={13} className={applyingUpdate ? "animate-spin" : undefined} aria-hidden="true" />
+              {applyingUpdate ? "Reiniciando…" : "Reiniciar agora"}
+            </button>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-gutter-sm px-1">
           <div className="flex min-w-0 items-center gap-gutter-sm">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-mesh-border bg-surface-variant text-secondary-soft">

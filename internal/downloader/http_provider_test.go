@@ -532,3 +532,72 @@ func TestHTTPProviderRejectsMagnetURI(t *testing.T) {
 		t.Errorf("AddMagnet magnet no HTTPProvider: err=%v, want ErrInvalidHTTP", err)
 	}
 }
+
+func TestHTTPPauseAllForGamePreservesManualPause(t *testing.T) {
+	var allowComplete atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		if r.Method == http.MethodHead {
+			if allowComplete.Load() {
+				w.Header().Set("Content-Length", "4")
+			} else {
+				w.Header().Set("Content-Length", "1024")
+			}
+			return
+		}
+		if allowComplete.Load() {
+			w.Header().Set("Content-Length", "4")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("done"))
+			return
+		}
+		w.Header().Set("Content-Length", "1024")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("part"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	provider, repo, _ := newHTTPTestProvider(t, &captureEmitter{})
+	ctx := context.Background()
+
+	idManual, err := provider.AddMagnet(ctx, AddDownloadRequest{Title: "Manual", URI: srv.URL + "/manual.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, provider, idManual, StatusDownloading)
+	if err := provider.Pause(ctx, idManual); err != nil {
+		t.Fatal(err)
+	}
+
+	idAuto, err := provider.AddMagnet(ctx, AddDownloadRequest{Title: "Auto", URI: srv.URL + "/auto.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, provider, idAuto, StatusDownloading)
+
+	if err := provider.PauseAllForGame(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recManual, _ := repo.GetByInfohash(ctx, idManual)
+	recAuto, _ := repo.GetByInfohash(ctx, idAuto)
+	if recManual.Status != StatusPaused || recManual.PauseReason != repository.PauseReasonUser {
+		t.Fatalf("manual = (%q, %q), want (paused, user)", recManual.Status, recManual.PauseReason)
+	}
+	if recAuto.Status != StatusPaused || recAuto.PauseReason != repository.PauseReasonGame {
+		t.Fatalf("auto = (%q, %q), want (paused, game)", recAuto.Status, recAuto.PauseReason)
+	}
+
+	allowComplete.Store(true)
+	if err := provider.ResumeAutoPaused(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, provider, idAuto, StatusCompleted)
+	recManualAfter, _ := repo.GetByInfohash(ctx, idManual)
+	if recManualAfter.Status != StatusPaused || recManualAfter.PauseReason != repository.PauseReasonUser {
+		t.Fatalf("manual retomado indevidamente: (%q, %q)", recManualAfter.Status, recManualAfter.PauseReason)
+	}
+}

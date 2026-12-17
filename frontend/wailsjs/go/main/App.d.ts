@@ -5,12 +5,17 @@ import {main} from '../models';
 import {savesync} from '../models';
 import {serverclient} from '../models';
 import {config} from '../models';
+import {updater} from '../models';
 import {sources} from '../models';
 import {downloader} from '../models';
 
 export function AddGameToLibrary(arg1:number):Promise<repository.LibraryGame>;
 
 export function AddSource(arg1:string,arg2:string):Promise<repository.Source>;
+
+export function ApplyPreparedUpdate():Promise<void>;
+
+export function ApplySourceChanges(arg1:Array<main.MirrorToggleChange>,arg2:Array<main.LocalToggleChange>):Promise<void>;
 
 export function BackupSaveNow(arg1:number):Promise<void>;
 
@@ -22,7 +27,7 @@ export function CheckServerHealth():Promise<serverclient.HealthResponse>;
 
 export function DeleteGameCloudSave(arg1:number,arg2:string):Promise<void>;
 
-export function GetCatalogGameDetails(arg1:number):Promise<repository.GameDetail>;
+export function GetCatalogGameDetails(arg1:number):Promise<main.CatalogGameDetail>;
 
 export function GetConfig():Promise<config.Config>;
 
@@ -32,9 +37,13 @@ export function GetExploreGames(arg1:string,arg2:string,arg3:boolean,arg4:string
 
 export function GetExploreSources():Promise<Array<repository.ExploreSourceOption>>;
 
+export function GetPreparedUpdate():Promise<updater.PreparedUpdate>;
+
 export function GetRunningGameAppID():Promise<number>;
 
 export function GetSessionStatus():Promise<main.SessionStatus>;
+
+export function GetSimilarGames(arg1:number,arg2:number):Promise<Array<repository.ExploreGame>>;
 
 export function GetSyncStatus():Promise<sources.SyncStatus>;
 
@@ -95,6 +104,8 @@ export function SelectExecutableFile():Promise<string>;
 export function SelectJSONFile():Promise<string>;
 
 export function SetCurrentRoute(arg1:string,arg2:string):Promise<void>;
+
+export function SetInstanceLock(arg1:main.instanceLock):Promise<void>;
 
 export function SetServerMirrorEnabled(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<repository.Source>;
 

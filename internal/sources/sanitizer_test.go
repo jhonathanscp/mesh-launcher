@@ -63,6 +63,22 @@ func TestNormalizeTitle(t *testing.T) {
 		{"marca registrada some", "Some Game® Deluxe", "some game deluxe"},
 		{"rev e hotfix", "Some Game Rev. 3 HotFix 2", "some game"},
 		{"incluindo DLCs corta", "Some Game Including All DLCs", "some game"},
+		// Casos reais da auditoria multi-fonte (OnlineFix, Xatab, Free GOG, FitGirl, DODI, SteamRip).
+		{"onlinefix Factorio", "Factorio 2.0.73", "factorio"},
+		{"onlinefix Factorio antigo", "Factorio 1.1.104", "factorio"},
+		{"gog Factorio +DLC colado", "Factorio v2.1.24+DLC", "factorio"},
+		{"xatab Factorio com v.", "Factorio v.2.0.77 [Папка игры (Steam)] (2020)", "factorio"},
+		{"xatab Factorio GOG Lic", "Factorio v.1.1.104 [GOG] (2020) Лицензия", "factorio"},
+		{"xatab v. pontuado", "Queen's Domain v.1.01.08 [Архив] (2026)", "queens domain"},
+		{"xatab v. com espaço", "Hoa v. 1.03 [GOG] (2021) Лицензия", "hoa"},
+		{"xatab v.CL", "Sacred 2 Remaster v.CL22266 [RePack Decepticon] (2025)", "sacred 2 remaster"},
+		{"xatab v.+plus", "Mortal Shell II v.102263+3065 [Папка игры] (2026)", "mortal shell ii"},
+		{"onlinefix mod russo colado", "Cyberpunk 2077 Build 23102026Версия модификации:  0.2.2-beta", "cyberpunk 2077"},
+		{"onlinefix mod ingles", "Papers, Please 1.4.11 Modification version: 0.1.2", "papers please"},
+		{"onlinefix sufixo letra", "Stream Train 1.0.6c", "stream train"},
+		{"onlinefix sufixo ponto letra", "PEAK 2.6.b", "peak"},
+		{"onlinefix versao patch", "Solium Infernum 1.1.2p1.84573", "solium infernum"},
+		{"preserva PC no titulo real", "PC Store Together 1.4.5", "pc store together"},
 	}
 
 	if len(cases) < 30 {

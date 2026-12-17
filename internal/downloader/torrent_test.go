@@ -269,20 +269,110 @@ func TestComputeETA(t *testing.T) {
 	}
 }
 
-func TestSpeedTrackerMovingAverage3s(t *testing.T) {
-	tracker := newSpeedTracker(3 * time.Second)
+func TestEMASpeedTrackerSmoothing(t *testing.T) {
+	tracker := newEMASpeedTracker(defaultEMATau)
 	t0 := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 
 	if down, up := tracker.Add(t0, 0, 0); down != 0 || up != 0 {
 		t.Fatalf("primeira amostra = %d/%d, want 0/0", down, up)
 	}
-	// +3 MB em 1s de download, +1 MB de upload.
-	if down, up := tracker.Add(t0.Add(1*time.Second), 3_000_000, 1_000_000); down != 3_000_000 || up != 1_000_000 {
-		t.Fatalf("segunda amostra = %d/%d, want 3000000/1000000", down, up)
+	// Sub-intervalo (< 400ms) deve ser ignorado sem alterar baseline.
+	if down, up := tracker.Add(t0.Add(100*time.Millisecond), 1_000_000, 0); down != 0 || up != 0 {
+		t.Fatalf("dt < 400ms = %d/%d, want 0/0", down, up)
 	}
-	// Em t+4s a janela de 3s descarta t0; média sobre [t+1, t+4]: +6 MB / 3s.
-	if down, up := tracker.Add(t0.Add(4*time.Second), 9_000_000, 4_000_000); down != 2_000_000 || up != 1_000_000 {
-		t.Fatalf("janela = %d/%d, want 2000000/1000000", down, up)
+	// Warm-start na primeira janela válida (+4 MB em 1s).
+	down, up := tracker.Add(t0.Add(1*time.Second), 4_000_000, 1_000_000)
+	if down != 4_000_000 || up != 1_000_000 {
+		t.Fatalf("warm-start = %d/%d, want 4000000/1000000", down, up)
+	}
+	// Rajada brusca (+20 MB em 1s): EMA amortecendo (entre 4 MB/s e 8 MB/s, nunca 20 MB/s).
+	downSpike, _ := tracker.Add(t0.Add(2*time.Second), 24_000_000, 1_000_000)
+	if downSpike <= 4_000_000 || downSpike >= 10_000_000 {
+		t.Fatalf("EMA deveria suavizar rajada de 20 MB/s: got %d", downSpike)
+	}
+	// Read-only Current() devolve exatamente o mesmo valor sem alterar estado.
+	curDown, _ := tracker.Current()
+	if curDown != downSpike {
+		t.Fatalf("Current() = %d, want %d", curDown, downSpike)
+	}
+	// Retenção curta em 2 ticks parados e zeragem no 3º tick parado.
+	d1, _ := tracker.Add(t0.Add(3*time.Second), 24_000_000, 1_000_000)
+	d2, _ := tracker.Add(t0.Add(4*time.Second), 24_000_000, 1_000_000)
+	if d1 == 0 || d2 == 0 || d2 >= d1 {
+		t.Fatalf("micro-pausa deveria decair suavemente (d1=%d, d2=%d)", d1, d2)
+	}
+	d3, _ := tracker.Add(t0.Add(5*time.Second), 24_000_000, 1_000_000)
+	if d3 != 0 {
+		t.Fatalf("3º tick ocioso deveria zerar velocidade: got %d", d3)
+	}
+}
+
+func TestTorrentListIsReadOnlyAndPauseReasons(t *testing.T) {
+	provider, repo, ctx := newTestProvider(t)
+	hAuto := "1111111111111111111111111111111111111111"
+	hManual := "2222222222222222222222222222222222222222"
+
+	if _, err := provider.AddMagnet(ctx, AddDownloadRequest{
+		Title: "Auto Pause", MagnetURI: "magnet:?xt=urn:btih:" + hAuto,
+		SaveDir: filepath.Join(t.TempDir(), "a"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.AddMagnet(ctx, AddDownloadRequest{
+		Title: "Manual Pause", MagnetURI: "magnet:?xt=urn:btih:" + hManual,
+		SaveDir: filepath.Join(t.TempDir(), "b"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.Pause(ctx, hManual); err != nil {
+		t.Fatal(err)
+	}
+	recManual, _ := repo.GetByInfohash(ctx, hManual)
+	if recManual.PauseReason != repository.PauseReasonUser {
+		t.Fatalf("pause manual reason = %q, want %q", recManual.PauseReason, repository.PauseReasonUser)
+	}
+
+	// List() repetida não pode alterar o estado do EMA tracker.
+	provider.mu.Lock()
+	provider.trackers[hAuto].Add(time.Now().Add(-time.Second), 0, 0)
+	provider.trackers[hAuto].Add(time.Now(), 2_000_000, 0)
+	provider.mu.Unlock()
+	l1, err := provider.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2, err := provider.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l1[0].DownloadSpeedBPS != l2[0].DownloadSpeedBPS {
+		t.Fatalf("List() mutou speed tracker: %d != %d", l1[0].DownloadSpeedBPS, l2[0].DownloadSpeedBPS)
+	}
+
+	// PauseAllForGame grava 'game' só no ativo, mantendo 'user' no manual.
+	if err := provider.PauseAllForGame(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recAuto, _ := repo.GetByInfohash(ctx, hAuto)
+	recManual, _ = repo.GetByInfohash(ctx, hManual)
+	if recAuto.Status != StatusPaused || recAuto.PauseReason != repository.PauseReasonGame {
+		t.Fatalf("auto após jogo = (%q, %q), want (paused, game)", recAuto.Status, recAuto.PauseReason)
+	}
+	if recManual.Status != StatusPaused || recManual.PauseReason != repository.PauseReasonUser {
+		t.Fatalf("manual após jogo = (%q, %q), want (paused, user)", recManual.Status, recManual.PauseReason)
+	}
+
+	// ResumeAutoPaused retoma só o pausado pelo jogo.
+	if err := provider.ResumeAutoPaused(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recAuto, _ = repo.GetByInfohash(ctx, hAuto)
+	recManual, _ = repo.GetByInfohash(ctx, hManual)
+	if recAuto.Status != StatusDownloading || recAuto.PauseReason != repository.PauseReasonNone {
+		t.Fatalf("auto após sair do jogo = (%q, %q), want (downloading, '')", recAuto.Status, recAuto.PauseReason)
+	}
+	if recManual.Status != StatusPaused || recManual.PauseReason != repository.PauseReasonUser {
+		t.Fatalf("manual não poderia ser retomado automaticamente: (%q, %q)", recManual.Status, recManual.PauseReason)
 	}
 }
 

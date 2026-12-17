@@ -7,15 +7,21 @@ import {
   CloudUpload,
   Download,
   FolderOpen,
+  Globe,
   HardDrive,
+  Info,
   Network,
+  Play,
   RefreshCw,
+  ShieldCheck,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import {
   addGameToLibrary,
   backupSaveNow,
   getCatalogGameDetails,
+  getSimilarGames,
   listGameCloudSaves,
   listLibraryGames,
   listSources,
@@ -26,13 +32,18 @@ import {
   selectDirectory,
   startDownload,
   type CatalogGame,
+  type ExploreGame,
   type GameSnapshotsResponse,
   type LibraryGame,
+  type OptionTaxonomy,
   type SourceItem,
 } from "../../shared/wails";
 import { PrimaryButton, SecondaryButton, Switch, TextField } from "../../shared/components/controls";
 import { Modal } from "../../shared/components/Modal";
 import { ConfirmModal } from "../../shared/components/ConfirmModal";
+import { Tooltip } from "../../shared/components/Tooltip";
+import { ScreenshotLightbox } from "./ScreenshotLightbox";
+import { TrailerLightbox } from "./TrailerLightbox";
 import {
   classifyURI,
   errorMessage,
@@ -45,6 +56,23 @@ import {
   resetMainScroll,
   shortHash,
 } from "../../shared/utils/format";
+
+const HOSTER_PRIORITY: Record<string, number> = {
+  "HTTP • Gofile": 0,
+  "HTTP • VikingFile": 1,
+  "HTTP • Buzzheavier": 2,
+  "HTTP • Pixeldrain": 3,
+  "HTTP • MediaFire": 4,
+  "HTTP • DataNodes": 5,
+  "HTTP • FuckingFast": 6,
+  "HTTP • Rootz": 7,
+  "HTTP Direto": 8,
+  Torrent: 9,
+};
+
+function hosterPriority(label: string): number {
+  return HOSTER_PRIORITY[label] ?? 8;
+}
 
 export type GameDetailOrigin = "explore" | "library";
 
@@ -92,6 +120,7 @@ export function GameDetail({
   onBack,
   onGoToSources,
   onGoToLibrary,
+  onSelectGame,
 }: {
   appId: number;
   origin: GameDetailOrigin;
@@ -101,9 +130,12 @@ export function GameDetail({
   onBack: () => void;
   onGoToSources?: () => void;
   onGoToLibrary?: () => void;
+  onSelectGame?: (game: { appId: number; title: string; cover?: string }) => void;
 }) {
   const [detailCatalog, setDetailCatalog] = useState<CatalogGame | null>(null);
   const [detailOptions, setDetailOptions] = useState<SourceItem[] | null>(null);
+  const [detailTaxonomies, setDetailTaxonomies] = useState<Record<string, OptionTaxonomy>>({});
+  const [similarGames, setSimilarGames] = useState<ExploreGame[]>([]);
   const [sourceNames, setSourceNames] = useState<Map<string, string>>(new Map());
   const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
@@ -113,6 +145,8 @@ export function GameDetail({
   const [libraryNotice, setLibraryNotice] = useState<string | null>(null);
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
   const [showSaveConfig, setShowSaveConfig] = useState(false);
+  const [trailerOpen, setTrailerOpen] = useState(false);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
   useEffect(() => {
     resetMainScroll();
@@ -123,6 +157,8 @@ export function GameDetail({
     // Reset completo ao abrir outro jogo (equivalente ao antigo openGame).
     setDetailCatalog(null);
     setDetailOptions(null);
+    setDetailTaxonomies({});
+    setSimilarGames([]);
     setDownloadFeedback(null);
     setDownloadingKey(null);
     setInLibrary(null);
@@ -130,15 +166,23 @@ export function GameDetail({
     setLibraryNotice(null);
     setShowRemoveConfirm(false);
     setShowSaveConfig(false);
+    setTrailerOpen(false);
+    setLightboxIndex(null);
     getCatalogGameDetails(appId)
       .then((detail) => {
         if (cancelled) return;
         setDetailCatalog(detail.catalog ?? null);
         setDetailOptions(detail.options);
+        setDetailTaxonomies(detail.taxonomies ?? {});
       })
       .catch(() => {
         if (!cancelled) setDetailOptions([]);
       });
+    getSimilarGames(appId, 6)
+      .then((list) => {
+        if (!cancelled) setSimilarGames(list);
+      })
+      .catch(() => undefined);
     listLibraryGames()
       .then((list) => {
         if (cancelled) return;
@@ -411,13 +455,68 @@ export function GameDetail({
               )}
             </div>
 
+            {catalog?.trailer_url && (
+              <div className="rounded-md border border-mesh-border bg-surface p-gutter-lg">
+                <h2 className="text-label-sm font-semibold tracking-wider text-text-muted uppercase">
+                  Trailer principal
+                </h2>
+                <div className="mt-gutter-md overflow-hidden rounded-sm border border-mesh-border bg-black">
+                  <button
+                    type="button"
+                    onClick={() => setTrailerOpen(true)}
+                    aria-label={`Assistir trailer principal de ${gameName}`}
+                    className="group relative block aspect-video w-full overflow-hidden text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-secondary"
+                  >
+                    {(catalog.trailer_thumb_url || banner) ? (
+                      <FadeImg
+                        src={catalog.trailer_thumb_url || banner || ""}
+                        alt={`Capa do trailer de ${gameName}`}
+                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      />
+                    ) : (
+                      <div className="h-full w-full bg-surface-variant" />
+                    )}
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/35 transition-colors group-hover:bg-black/20">
+                      <span className="inline-flex h-12 w-12 items-center justify-center rounded-full border border-primary-glow/60 bg-primary/90 text-on-primary shadow-lg transition-transform group-hover:scale-105">
+                        <Play size={20} className="translate-x-0.5" fill="currentColor" />
+                      </span>
+                    </div>
+                    <span className="pointer-events-none absolute right-2 bottom-2 rounded-full border border-white/15 bg-black/70 px-2.5 py-0.5 text-label-sm font-medium text-white/90 backdrop-blur-sm">
+                      Assistir
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {screenshots.length > 0 && (
               <div className="rounded-md border border-mesh-border bg-surface p-gutter-lg">
                 <h2 className="text-label-sm font-semibold tracking-wider text-text-muted uppercase">Capturas</h2>
                 <div className="mt-gutter-md grid grid-cols-2 gap-gutter-sm">
-                  {screenshots.slice(0, 4).map((src) => (
-                    <FadeImg key={src} src={src} alt="" className="aspect-video w-full rounded-sm object-cover" />
-                  ))}
+                  {screenshots.slice(0, 6).map((src, idx) => {
+                    const remaining = screenshots.length - 6;
+                    const showMoreOverlay = idx === 5 && remaining > 0;
+                    return (
+                      <button
+                        key={src}
+                        type="button"
+                        onClick={() => setLightboxIndex(idx)}
+                        aria-label={`Ampliar captura ${idx + 1} de ${screenshots.length}`}
+                        className="group relative overflow-hidden rounded-sm border border-transparent focus:border-secondary focus:outline-none"
+                      >
+                        <FadeImg
+                          src={src}
+                          alt=""
+                          className="aspect-video w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
+                        {showMoreOverlay && (
+                          <span className="absolute inset-0 flex items-center justify-center bg-black/60 font-mono text-mono-md font-bold text-white tabular-nums">
+                            +{remaining}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -443,68 +542,233 @@ export function GameDetail({
                 )}
               </div>
             ) : (
-              options.map((item) => {
+              options.flatMap((item) => {
                 const sourceName = sourceNames.get(item.source_id) ?? "Fonte local";
                 const uris = parseStringArray(item.uris_json);
-                return (
-                  <article
-                    key={item.id}
-                    className="flex min-w-0 flex-wrap items-center justify-between gap-gutter-lg rounded-md border border-mesh-border bg-surface p-gutter-lg"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-gutter-sm">
-                        <span className="rounded-sm border border-primary-glow/40 bg-primary/20 px-2 py-0.5 text-label-sm font-semibold text-secondary-soft">
-                          {sourceName}
-                        </span>
-                        <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums">
-                          {item.file_size || "—"} • {formatDate(item.upload_date)}
-                        </span>
-                        {uris.map((uri) => {
-                          const info = classifyURI(uri);
-                          return (
+                if (uris.length === 0) {
+                  return [
+                    <article
+                      key={`${item.id}:empty`}
+                      className="flex min-w-0 flex-wrap items-center justify-between gap-gutter-lg rounded-md border border-mesh-border bg-surface p-gutter-lg"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-gutter-sm">
+                          <span className="rounded-sm border border-primary-glow/40 bg-primary/20 px-2 py-0.5 text-label-sm font-semibold text-secondary-soft">
+                            {sourceName}
+                          </span>
+                          <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums">
+                            {item.file_size || "—"} • {formatDate(item.upload_date)}
+                          </span>
+                        </div>
+                        <h3 className="mt-gutter-xs truncate font-mono text-mono-md text-on-surface" title={item.raw_title}>
+                          {item.raw_title}
+                        </h3>
+                      </div>
+                      <div className="flex shrink-0">
+                        <PrimaryButton disabled>Sem URI válida</PrimaryButton>
+                      </div>
+                    </article>,
+                  ];
+                }
+                const classified = uris
+                  .map((uri) => ({ uri, info: classifyURI(uri) }))
+                  .sort((a, b) => hosterPriority(a.info.label) - hosterPriority(b.info.label));
+                return classified.map(({ uri, info }) => {
+                  const busy = downloadingKey === `${item.id}:${uri}`;
+                  const tax = detailTaxonomies[`${item.id}:${uri}`];
+                  const buttonLabel =
+                    info.protocol === "torrent"
+                      ? "Baixar via Torrent"
+                      : `Baixar via ${info.label.replace(/^HTTP • /, "")}`;
+                  const hasNotes = Boolean(
+                    tax &&
+                      (tax.format_note ||
+                        tax.language_note ||
+                        tax.online_note ||
+                        tax.hoster_note ||
+                        tax.dlc_note),
+                  );
+                  return (
+                    <article
+                      key={`${item.id}:${uri}`}
+                      className="flex min-w-0 flex-wrap items-center justify-between gap-gutter-lg rounded-md border border-mesh-border bg-surface p-gutter-lg"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-gutter-sm">
+                          <span className="inline-flex items-center gap-1 rounded-sm border border-primary-glow/40 bg-primary/20 px-2 py-0.5 text-label-sm font-semibold text-secondary-soft">
+                            {tax?.trusted_source && <ShieldCheck size={12} aria-hidden="true" />}
+                            {sourceName}
+                          </span>
+                          <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums">
+                            {item.file_size || "—"} • {formatDate(item.upload_date)}
+                          </span>
+                          <Tooltip
+                            label={`Detalhes do downloader ${info.label}`}
+                            content={<span>{tax?.hoster_note ?? info.label}</span>}
+                          >
                             <span
-                              key={uri}
-                              className={
-                                info.protocol === "http"
-                                  ? "rounded-sm border border-secondary/40 bg-primary/20 px-2 py-0.5 text-label-sm font-semibold text-secondary-soft"
-                                  : "rounded-sm border border-mesh-border bg-surface-variant px-2 py-0.5 text-label-sm font-semibold text-on-surface-variant"
-                              }
+                              className={`inline-flex items-center gap-1 rounded-sm border px-2 py-0.5 text-label-sm font-semibold ${
+                                tax?.hoster_tier === "recommended"
+                                  ? "border-success/50 bg-success/15 text-success"
+                                  : info.protocol === "http"
+                                    ? "border-secondary/40 bg-primary/20 text-secondary-soft"
+                                    : "border-mesh-border bg-surface-variant text-on-surface-variant"
+                              }`}
                             >
+                              {tax?.hoster_tier === "recommended" && <Sparkles size={11} aria-hidden="true" />}
                               {info.label}
                             </span>
-                          );
-                        })}
+                          </Tooltip>
+                          {tax?.format && (
+                            <Tooltip
+                              label={`Formato ${tax.format}`}
+                              content={<span>{tax.format_note}</span>}
+                            >
+                              <span className="rounded-sm border border-mesh-border bg-surface-variant px-2 py-0.5 text-label-sm font-semibold text-on-surface">
+                                {tax.format}
+                              </span>
+                            </Tooltip>
+                          )}
+                          {tax?.online && (
+                            <Tooltip
+                              label="Suporte Online / Multiplayer"
+                              content={<span>{tax.online_note}</span>}
+                            >
+                              <span className="inline-flex items-center gap-1 rounded-sm border border-success/40 bg-success/10 px-2 py-0.5 text-label-sm font-semibold text-success">
+                                <Globe size={11} aria-hidden="true" /> Online
+                              </span>
+                            </Tooltip>
+                          )}
+                          {tax?.language_scope && (
+                            <Tooltip
+                              label={`Idiomas: ${tax.language_scope}`}
+                              content={<span>{tax.language_note}</span>}
+                            >
+                              <span className="rounded-sm border border-mesh-border bg-surface-elevated px-2 py-0.5 text-label-sm text-on-surface-variant">
+                                {tax.language_scope}
+                              </span>
+                            </Tooltip>
+                          )}
+                          {hasNotes && tax && (
+                            <Tooltip
+                              label="Notas completas da opção"
+                              content={
+                                <div className="flex flex-col gap-1.5 text-xs leading-relaxed">
+                                  {tax.trusted_source && (
+                                    <p className="font-semibold text-secondary-soft">
+                                      Fonte reconhecida (Hydra Library)
+                                    </p>
+                                  )}
+                                  {tax.format_note && (
+                                    <p>
+                                      <strong>{tax.format}:</strong> {tax.format_note}
+                                    </p>
+                                  )}
+                                  {tax.language_note && (
+                                    <p>
+                                      <strong>Idiomas ({tax.language_scope}):</strong> {tax.language_note}
+                                    </p>
+                                  )}
+                                  {tax.online_note && (
+                                    <p>
+                                      <strong>Online:</strong> {tax.online_note}
+                                    </p>
+                                  )}
+                                  {tax.dlc_note && (
+                                    <p>
+                                      <strong>DLCs:</strong> {tax.dlc_note}
+                                    </p>
+                                  )}
+                                  {tax.hoster_note && (
+                                    <p>
+                                      <strong>Downloader:</strong> {tax.hoster_note}
+                                    </p>
+                                  )}
+                                </div>
+                              }
+                            >
+                              <span className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-mesh-border bg-surface-elevated text-on-surface-variant hover:text-on-surface">
+                                <Info size={12} aria-hidden="true" />
+                              </span>
+                            </Tooltip>
+                          )}
+                        </div>
+                        <h3 className="mt-gutter-xs truncate font-mono text-mono-md text-on-surface" title={item.raw_title}>
+                          {item.raw_title}
+                        </h3>
                       </div>
-                      <h3 className="mt-gutter-xs truncate font-mono text-mono-md text-on-surface" title={item.raw_title}>
-                        {item.raw_title}
-                      </h3>
-                    </div>
-                    <div className="flex shrink-0 flex-col gap-gutter-sm">
-                      {uris.length === 0 ? (
-                        <PrimaryButton disabled>Sem URI válida</PrimaryButton>
-                      ) : (
-                        uris.map((uri) => {
-                          const info = classifyURI(uri);
-                          const busy = downloadingKey === `${item.id}:${uri}`;
-                          return (
-                            <PrimaryButton key={uri} disabled={busy} onClick={() => void downloadOption(item, uri)}>
-                              <Download size={16} />{" "}
-                              {busy
-                                ? "Iniciando…"
-                                : info.protocol === "torrent"
-                                  ? "Baixar via Torrent"
-                                  : `Baixar via ${info.label}`}
-                            </PrimaryButton>
-                          );
-                        })
-                      )}
-                    </div>
-                  </article>
-                );
+                      <div className="flex shrink-0">
+                        <PrimaryButton disabled={busy} onClick={() => void downloadOption(item, uri)}>
+                          <Download size={16} /> {busy ? "Iniciando…" : buttonLabel}
+                        </PrimaryButton>
+                      </div>
+                    </article>
+                  );
+                });
               })
             )}
           </section>
         </div>
+
+        {similarGames.length > 0 && (
+          <section className="flex min-w-0 flex-col gap-gutter-md border-t border-mesh-border pt-gutter-xl">
+            <div className="flex items-baseline justify-between gap-gutter-md">
+              <h2 className="text-headline-md font-bold text-on-surface">Jogos Similares</h2>
+              <span className="font-mono text-mono-sm text-on-surface-variant">
+                Recomendações locais por gênero e desenvolvedor
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-gutter-lg sm:grid-cols-3 lg:grid-cols-6">
+              {similarGames.map((sim) => (
+                <button
+                  key={sim.steam_app_id}
+                  type="button"
+                  onClick={() =>
+                    onSelectGame?.({
+                      appId: sim.steam_app_id,
+                      title: sim.name,
+                      cover: sim.cover_url || sim.header_url || sim.banner_url,
+                    })
+                  }
+                  className="group flex flex-col overflow-hidden rounded-md border border-mesh-border bg-surface text-left transition-colors hover:border-primary-glow/60 hover:bg-surface-elevated"
+                >
+                  <div className="aspect-[2/3] w-full overflow-hidden bg-surface-variant">
+                    <CoverImage src={sim.cover_url || sim.header_url} title={sim.name} />
+                  </div>
+                  <div className="flex flex-1 flex-col justify-between gap-1 p-gutter-md">
+                    <p className="line-clamp-2 text-label-lg font-semibold text-on-surface group-hover:text-secondary-soft">
+                      {sim.name}
+                    </p>
+                    <p className="truncate font-mono text-mono-sm text-on-surface-variant tabular-nums">
+                      {sim.active_sources > 0
+                        ? `${sim.active_sources} ${sim.active_sources === 1 ? "fonte" : "fontes"}`
+                        : sim.genres.slice(0, 2).join(" • ") || "Catálogo"}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {trailerOpen && catalog?.trailer_url && (
+          <TrailerLightbox
+            src={catalog.trailer_url}
+            poster={catalog.trailer_thumb_url || banner || undefined}
+            title={gameName}
+            onClose={() => setTrailerOpen(false)}
+          />
+        )}
+
+        {lightboxIndex !== null && screenshots.length > 0 && (
+          <ScreenshotLightbox
+            screenshots={screenshots}
+            index={lightboxIndex}
+            title={gameName}
+            onIndexChange={setLightboxIndex}
+            onClose={() => setLightboxIndex(null)}
+          />
+        )}
       </div>
     );
 }

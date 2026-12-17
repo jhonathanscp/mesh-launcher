@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Sidebar, type ViewName } from "./shared/components/Sidebar";
 import { TitleBar } from "./shared/components/TitleBar";
 import { Explore } from "./features/explore/Explore";
@@ -9,7 +9,9 @@ import { Sources } from "./features/sources/Sources";
 import { Settings } from "./features/settings/Settings";
 import { AuthGate } from "./features/auth/AuthGate";
 import {
+  applyPreparedUpdate,
   checkServerHealth,
+  getPreparedUpdate,
   getSessionStatus,
   getSyncStatus,
   hasWailsBindings,
@@ -19,16 +21,19 @@ import {
   onCatalogSyncStarted,
   onDownloadsCompleted,
   onDownloadsProgress,
+  onSourcesChanged,
   onSourcesSyncFinished,
   onSourcesSyncProgress,
   onSourcesSyncStarted,
+  onUpdaterReady,
   setCurrentRoute,
   type DownloadProgress,
+  type PreparedUpdate,
   type ServerHealth,
   type SyncStatus,
   type User,
 } from "./shared/wails";
-import { resetMainScroll } from "./shared/utils/format";
+import { errorMessage, resetMainScroll } from "./shared/utils/format";
 
 const VIEW_STORAGE_KEY = "mesh:view";
 const VALID_VIEWS: readonly ViewName[] = ["explore", "library", "downloads", "sources", "settings"];
@@ -66,6 +71,9 @@ export default function App() {
   const [sourcesRefreshTick, setSourcesRefreshTick] = useState(0);
   const [catalogSyncing, setCatalogSyncing] = useState(false);
   const [exploreRefreshTick, setExploreRefreshTick] = useState(0);
+  const [preparedUpdate, setPreparedUpdate] = useState<PreparedUpdate | null>(null);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [applyUpdateError, setApplyUpdateError] = useState<string | null>(null);
 
   // Navegação do Explorar elevada: sobrevive à troca de abas (o painel de
   // detalhes aberto continua aberto ao voltar), inclusive ao descarregar
@@ -79,7 +87,11 @@ export default function App() {
   const [exploreProtocol, setExploreProtocol] = useState("");
   const [exploreYearRange, setExploreYearRange] = useState("");
   const [exploreOnlyCloudSave, setExploreOnlyCloudSave] = useState(false);
-  const [exploreSortBy, setExploreSortBy] = useState("popular");
+  const [exploreSortBy, setExploreSortBy] = useState("trending");
+  // Posição de rolagem do Explorar preservada ao abrir/voltar de GameDetail.
+  const exploreScrollTopRef = useRef(0);
+  const prevExploreSelectedRef = useRef<number | null>(null);
+  const prevViewRef = useRef<ViewName>(view);
   // Metadados locais do card da Biblioteca: título/capa reaproveitados no
   // painel de detalhes quando o cache do catálogo está incompleto.
   const [librarySelected, setLibrarySelected] = useState<{
@@ -130,6 +142,11 @@ export default function App() {
         if (!cancelled) setDownloads(list);
       })
       .catch(() => undefined);
+    getPreparedUpdate()
+      .then((prep) => {
+        if (!cancelled && prep) setPreparedUpdate(prep);
+      })
+      .catch(() => undefined);
     refreshSyncStatus();
 
     const offProgress = onDownloadsProgress((progress) => setDownloads(progress));
@@ -137,6 +154,10 @@ export default function App() {
       void listDownloads()
         .then(setDownloads)
         .catch(() => undefined);
+    });
+    const offSourcesChanged = onSourcesChanged(() => {
+      setExploreRefreshTick((tick) => tick + 1);
+      setSourcesRefreshTick((tick) => tick + 1);
     });
     const offSyncStarted = onSourcesSyncStarted(() => refreshSyncStatus());
     const offSyncProgress = onSourcesSyncProgress(() => refreshSyncStatus());
@@ -155,16 +176,22 @@ export default function App() {
       setAuthNotice(message);
       setSessionState("guest");
     });
+    const offUpdaterReady = onUpdaterReady((prep) => {
+      setPreparedUpdate(prep);
+      setApplyUpdateError(null);
+    });
     return () => {
       cancelled = true;
       offProgress();
       offCompleted();
+      offSourcesChanged();
       offSyncStarted();
       offSyncProgress();
       offSyncFinished();
       offCatalogStarted();
       offCatalogFinished();
       offSessionExpired();
+      offUpdaterReady();
     };
   }, [refreshSyncStatus]);
 
@@ -172,7 +199,13 @@ export default function App() {
   // e reset do scroll: trocar de aba sempre abre a nova tela no topo, no
   // container único de scroll (<main id="app-scroll">).
   useEffect(() => {
-    resetMainScroll();
+    if (prevViewRef.current !== view) {
+      prevViewRef.current = view;
+      if (view !== "explore" || exploreSelectedAppId === null) {
+        exploreScrollTopRef.current = 0;
+        resetMainScroll();
+      }
+    }
     try {
       window.localStorage.setItem(VIEW_STORAGE_KEY, view);
     } catch {
@@ -181,7 +214,7 @@ export default function App() {
     if (hasWailsBindings()) {
       void setCurrentRoute(window.location.href, view).catch(() => undefined);
     }
-  }, [view]);
+  }, [view, exploreSelectedAppId]);
 
   // Saúde do servidor (polling 30s com cleanup).
   useEffect(() => {
@@ -212,13 +245,32 @@ export default function App() {
     };
   }, []);
 
-  const activeDownloads = downloads.filter(
-    (item) => item.status === "downloading" || item.status === "seeding",
-  ).length;
+  const activeDownloadItems = downloads.filter(
+    (item) =>
+      item.status === "downloading" ||
+      item.status === "resolving" ||
+      item.status === "queued" ||
+      item.status === "seeding",
+  );
+  const activeDownloads = activeDownloadItems.length;
   const downloadSpeed = downloads.reduce(
     (acc, item) => acc + (item.status === "downloading" ? item.download_speed_bps : 0),
     0,
   );
+  const aggregateTotals = activeDownloadItems.reduce(
+    (acc, item) => {
+      if (item.status === "downloading" && item.total_bytes > 0) {
+        acc.downloaded += Math.max(0, item.downloaded_bytes);
+        acc.total += item.total_bytes;
+      }
+      return acc;
+    },
+    { downloaded: 0, total: 0 },
+  );
+  const aggregateProgressPercent =
+    aggregateTotals.total > 0
+      ? Math.min(100, Math.round((aggregateTotals.downloaded / aggregateTotals.total) * 100))
+      : 0;
 
   const handleUserChange = useCallback((next: User | null) => {
     setUser(next);
@@ -227,10 +279,47 @@ export default function App() {
     setSessionState(next ? "authed" : "guest");
   }, []);
 
-  // Abrir/fechar o painel de detalhes também volta ao topo.
-  useEffect(() => {
-    resetMainScroll();
-  }, [exploreSelectedAppId, librarySelected]);
+  const handleApplyUpdate = useCallback(() => {
+    setApplyingUpdate(true);
+    setApplyUpdateError(null);
+    void applyPreparedUpdate()
+      .catch((err: unknown) => {
+        setApplyUpdateError(errorMessage(err));
+        setApplyingUpdate(false);
+      });
+  }, []);
+
+  // Ao abrir detalhes (Explorar ou Biblioteca), rola para o topo; ao voltar
+  // para a grade do Explorar, restaura exatamente a posição salva.
+  useLayoutEffect(() => {
+    const prevExplore = prevExploreSelectedRef.current;
+    prevExploreSelectedRef.current = exploreSelectedAppId;
+
+    if (exploreSelectedAppId !== null || librarySelected !== null) {
+      resetMainScroll();
+      return;
+    }
+
+    if (view === "explore" && prevExplore !== null) {
+      const target = exploreScrollTopRef.current;
+      const scroller = document.getElementById("app-scroll");
+      if (scroller) {
+        scroller.scrollTop = target;
+        requestAnimationFrame(() => {
+          const el = document.getElementById("app-scroll");
+          if (el) el.scrollTop = target;
+        });
+      }
+    }
+  }, [view, exploreSelectedAppId, librarySelected]);
+
+  const handleOpenExploreGame = useCallback((appId: number) => {
+    const scroller = document.getElementById("app-scroll");
+    if (scroller) {
+      exploreScrollTopRef.current = scroller.scrollTop;
+    }
+    setExploreSelectedAppId(appId);
+  }, []);
 
   // O detalhe é renderizado apenas na aba de origem; o estado fica elevado,
   // então voltar para a aba reabre o mesmo jogo (com página/filtros).
@@ -264,8 +353,6 @@ export default function App() {
   }, []);
   const handleExploreSourceChange = useCallback((value: string) => {
     setExploreSourceId(value);
-    // Fonte específica escolhida implica somente jogos com fontes ativas.
-    if (value !== "") setExploreOnlyWithSources(true);
     setExplorePage(0);
   }, []);
   const handleExploreProtocolChange = useCallback((value: string) => {
@@ -292,7 +379,7 @@ export default function App() {
     setExploreProtocol("");
     setExploreYearRange("");
     setExploreOnlyCloudSave(false);
-    setExploreSortBy("popular");
+    setExploreSortBy("trending");
     setExplorePage(0);
   }, []);
   const goToLibraryFromDetail = useCallback(() => {
@@ -331,59 +418,84 @@ export default function App() {
             view={view}
             onNavigate={setView}
             activeDownloads={activeDownloads}
+            aggregateSpeedBPS={downloadSpeed}
+            aggregateProgressPercent={aggregateProgressPercent}
             user={user}
             syncStatus={syncStatus}
             catalogSyncing={catalogSyncing}
+            preparedUpdate={preparedUpdate}
+            applyingUpdate={applyingUpdate}
+            applyUpdateError={applyUpdateError}
+            onApplyUpdate={handleApplyUpdate}
           />
           <main id="app-scroll" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-canvas p-gutter-2xl">
-            <div
-              key={`${view}:${activeDetail?.appId ?? ""}`}
-              className="animate-view-enter"
-            >
-            {activeDetail !== null ? (
-              <GameDetail
-                appId={activeDetail.appId}
-                origin={activeDetail.origin}
-                fallbackTitle={activeDetail.fallbackTitle}
-                fallbackCover={activeDetail.fallbackCover}
-                onBack={closeDetail}
-                onGoToSources={goToSourcesFromDetail}
-                onGoToLibrary={goToLibraryFromDetail}
-              />
-            ) : view === "explore" ? (
-              <Explore
-                refreshTick={exploreRefreshTick}
-                search={exploreSearch}
-                genre={exploreGenre}
-                onlyWithSources={exploreOnlyWithSources}
-                pageIndex={explorePage}
-                onSearchChange={handleExploreSearchChange}
-                onGenreChange={handleExploreGenreChange}
-                onOnlyWithSourcesChange={handleExploreOnlyWithSourcesChange}
-                sourceId={exploreSourceId}
-                protocol={exploreProtocol}
-                yearRange={exploreYearRange}
-                onlyCloudSave={exploreOnlyCloudSave}
-                sortBy={exploreSortBy}
-                onSourceChange={handleExploreSourceChange}
-                onProtocolChange={handleExploreProtocolChange}
-                onYearRangeChange={handleExploreYearRangeChange}
-                onOnlyCloudSaveChange={handleExploreOnlyCloudSaveChange}
-                onSortByChange={handleExploreSortByChange}
-                onResetFilters={handleResetExploreFilters}
-                onPageChange={setExplorePage}
-                onOpenGame={setExploreSelectedAppId}
-              />
-            ) : view === "library" ? (
-              <Library onOpenGame={setLibrarySelected} />
-            ) : view === "downloads" ? (
-              <Downloads />
-            ) : view === "sources" ? (
-              <Sources syncStatus={syncStatus} refreshTick={sourcesRefreshTick} />
+            {view === "explore" ? (
+              <>
+                <div className={exploreSelectedAppId !== null ? "hidden" : "animate-view-enter"}>
+                  <Explore
+                    refreshTick={exploreRefreshTick}
+                    search={exploreSearch}
+                    genre={exploreGenre}
+                    onlyWithSources={exploreOnlyWithSources}
+                    pageIndex={explorePage}
+                    onSearchChange={handleExploreSearchChange}
+                    onGenreChange={handleExploreGenreChange}
+                    onOnlyWithSourcesChange={handleExploreOnlyWithSourcesChange}
+                    sourceId={exploreSourceId}
+                    protocol={exploreProtocol}
+                    yearRange={exploreYearRange}
+                    onlyCloudSave={exploreOnlyCloudSave}
+                    sortBy={exploreSortBy}
+                    onSourceChange={handleExploreSourceChange}
+                    onProtocolChange={handleExploreProtocolChange}
+                    onYearRangeChange={handleExploreYearRangeChange}
+                    onOnlyCloudSaveChange={handleExploreOnlyCloudSaveChange}
+                    onSortByChange={handleExploreSortByChange}
+                    onResetFilters={handleResetExploreFilters}
+                    onPageChange={setExplorePage}
+                    onOpenGame={handleOpenExploreGame}
+                  />
+                </div>
+                {exploreSelectedAppId !== null && (
+                  <div key={`explore:${exploreSelectedAppId}`} className="animate-view-enter">
+                    <GameDetail
+                      appId={exploreSelectedAppId}
+                      origin="explore"
+                      onBack={closeDetail}
+                      onGoToSources={goToSourcesFromDetail}
+                      onGoToLibrary={goToLibraryFromDetail}
+                      onSelectGame={(next) => setExploreSelectedAppId(next.appId)}
+                    />
+                  </div>
+                )}
+              </>
             ) : (
-              <Settings onUserChange={handleUserChange} />
+              <div
+                key={`${view}:${activeDetail?.appId ?? ""}`}
+                className="animate-view-enter"
+              >
+                {activeDetail !== null ? (
+                  <GameDetail
+                    appId={activeDetail.appId}
+                    origin={activeDetail.origin}
+                    fallbackTitle={activeDetail.fallbackTitle}
+                    fallbackCover={activeDetail.fallbackCover}
+                    onBack={closeDetail}
+                    onGoToSources={goToSourcesFromDetail}
+                    onGoToLibrary={goToLibraryFromDetail}
+                    onSelectGame={(next) => setLibrarySelected(next)}
+                  />
+                ) : view === "library" ? (
+                  <Library onOpenGame={setLibrarySelected} />
+                ) : view === "downloads" ? (
+                  <Downloads />
+                ) : view === "sources" ? (
+                  <Sources syncStatus={syncStatus} refreshTick={sourcesRefreshTick} />
+                ) : (
+                  <Settings onUserChange={handleUserChange} />
+                )}
+              </div>
             )}
-            </div>
           </main>
         </div>
       )}

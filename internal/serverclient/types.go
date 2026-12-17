@@ -17,6 +17,8 @@ type LatestRelease struct {
 	Tag          string               `json:"tag"`
 	PublishedAt  time.Time            `json:"published_at"`
 	Windows      *ReleaseAsset        `json:"windows,omitempty"`
+	Linux        *ReleaseAsset        `json:"linux,omitempty"`
+	Mandatory    bool                 `json:"mandatory,omitempty"`
 	Requirements *ReleaseRequirements `json:"requirements,omitempty"`
 	Changelog    []ChangelogEntry     `json:"changelog"`
 }
@@ -97,9 +99,11 @@ type GameDetails struct {
 	SteamAppID     int64     `json:"steam_app_id"`
 	Title          string    `json:"title"`
 	Slug           string    `json:"slug"`
-	CoverURL       string    `json:"cover_url"`
-	BannerURL      string    `json:"banner_url"`
-	Screenshots    []string  `json:"screenshots"`
+	CoverURL        string    `json:"cover_url"`
+	BannerURL       string    `json:"banner_url"`
+	TrailerURL      string    `json:"trailer_url"`
+	TrailerThumbURL string    `json:"trailer_thumb_url"`
+	Screenshots     []string  `json:"screenshots"`
 	Description    string    `json:"description"`
 	Developer      string    `json:"developer"`
 	ReleaseYear    *int64    `json:"release_year,omitempty"`
@@ -118,6 +122,7 @@ type CatalogSyncItem struct {
 	HeaderURL       string   `json:"header_url"`
 	Genres          []string `json:"genres"`
 	PopularityScore float64  `json:"popularity_score"`
+	TrendingRank    int      `json:"trending_rank"`
 	ReleaseYear     *int64   `json:"release_year"`
 	SavePathsWin    []string `json:"save_paths_win"`
 	SavePathsLinux  []string `json:"save_paths_linux"`

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -558,8 +560,7 @@ func containsAllTokens(haystack string, terms []string) bool {
 }
 
 // ItemsByAppID lista as opções de download de um jogo APENAS de fontes
-// ATIVAS: desativar uma fonte a remove imediatamente de todos os jogos
-// (os itens continuam salvos e voltam ao reativar).
+// ATIVAS, ordenadas pela data de upload/lançamento mais recente primeiro (DESC).
 func (r *SourcesRepository) ItemsByAppID(ctx context.Context, steamAppID int64) ([]SourceItem, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT si.id, si.source_id, si.raw_title, si.normalized_title, si.steam_app_id, si.uris_json, si.file_size, si.upload_date
@@ -570,7 +571,47 @@ func (r *SourcesRepository) ItemsByAppID(ctx context.Context, steamAppID int64) 
 	if err != nil {
 		return nil, err
 	}
-	return scanItems(rows)
+	items, err := scanItems(rows)
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		ti, oki := parseItemUploadDate(items[i].UploadDate)
+		tj, okj := parseItemUploadDate(items[j].UploadDate)
+		if oki != okj {
+			return oki
+		}
+		if oki && !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		if items[i].NormalizedTitle != items[j].NormalizedTitle {
+			return items[i].NormalizedTitle < items[j].NormalizedTitle
+		}
+		return items[i].RawTitle < items[j].RawTitle
+	})
+	return items, nil
+}
+
+func parseItemUploadDate(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	layouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05",
+		"2006-01-02",
+		"02/01/2006",
+		"02-01-2006",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
 }
 
 // GetGameDetail monta o detalhe completo: metadados do cache (se houver)

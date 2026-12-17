@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
 interface ModalProps {
@@ -12,9 +13,9 @@ interface ModalProps {
 
 /** Overlay + painel padrão Mesh (superfície #181824, borda violeta hairline). */
 export function Modal({ title, subtitle, onClose, children, footer, wide }: ModalProps) {
-  return (
+  const modal = (
     <div
-      className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-canvas/70 p-gutter-2xl backdrop-blur-sm"
+      className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-canvas/70 p-gutter-xl backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -23,11 +24,11 @@ export function Modal({ title, subtitle, onClose, children, footer, wide }: Moda
       }}
     >
       <div
-        className={`animate-modal-panel flex max-h-[88vh] w-full flex-col overflow-hidden rounded-md border border-mesh-border bg-surface-variant shadow-2xl ${
+        className={`animate-modal-panel flex max-h-[min(88vh,calc(100vh-2rem))] w-full flex-col overflow-hidden rounded-md border border-mesh-border bg-surface-variant shadow-2xl ${
           wide ? "max-w-3xl" : "max-w-lg"
         }`}
       >
-        <header className="flex items-start justify-between gap-gutter-lg border-b border-mesh-border px-gutter-2xl py-gutter-lg">
+        <header className="flex shrink-0 items-start justify-between gap-gutter-lg border-b border-mesh-border px-gutter-2xl py-gutter-lg">
           <div className="min-w-0">
             <h2 className="truncate text-headline-md font-bold text-on-surface">{title}</h2>
             {subtitle && <p className="mt-0.5 truncate text-body-sm text-on-surface-variant">{subtitle}</p>}
@@ -42,14 +43,19 @@ export function Modal({ title, subtitle, onClose, children, footer, wide }: Moda
           </button>
         </header>
 
-        <div className="overflow-y-auto px-gutter-2xl py-gutter-lg">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-gutter-2xl py-gutter-lg">{children}</div>
 
         {footer && (
-          <footer className="flex items-center justify-end gap-gutter-md border-t border-mesh-border px-gutter-2xl py-gutter-md">
+          <footer className="flex shrink-0 items-center justify-end gap-gutter-md border-t border-mesh-border px-gutter-2xl py-gutter-md">
             {footer}
           </footer>
         )}
       </div>
     </div>
   );
+
+  if (typeof document === "undefined") {
+    return modal;
+  }
+  return createPortal(modal, document.body);
 }

@@ -62,12 +62,12 @@ func TestMigrateCreatesSchemaIdempotently(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 5 {
-		t.Errorf("schema_migrations com %d registros, want 5 (000001..000005)", count)
+	if count != 7 {
+		t.Errorf("schema_migrations com %d registros, want 7 (000001..000007)", count)
 	}
 
-	// Migration 000005: fila de downloads com protocolo HTTP.
-	for _, column := range []string{"protocol", "resolved_url", "filename"} {
+	// Migrations 000005/000007: fila de downloads com protocolo HTTP e motivo de pausa.
+	for _, column := range []string{"protocol", "resolved_url", "filename", "pause_reason"} {
 		var colCount int
 		err := db.QueryRow(
 			"SELECT COUNT(*) FROM pragma_table_info('downloads') WHERE name = ?", column,
@@ -77,6 +77,20 @@ func TestMigrateCreatesSchemaIdempotently(t *testing.T) {
 		}
 		if colCount != 1 {
 			t.Errorf("coluna %q ausente em downloads", column)
+		}
+	}
+
+	// Migration 000006: trending semanal e trailer no catalog_cache.
+	for _, column := range []string{"trending_rank", "trailer_url", "trailer_thumb_url"} {
+		var colCount int
+		err := db.QueryRow(
+			"SELECT COUNT(*) FROM pragma_table_info('catalog_cache') WHERE name = ?", column,
+		).Scan(&colCount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if colCount != 1 {
+			t.Errorf("coluna %q ausente em catalog_cache", column)
 		}
 	}
 

@@ -173,3 +173,48 @@ func TestSessionMinutesAndSplitArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerOnStartAndOnStopHooks(t *testing.T) {
+	dir := t.TempDir()
+	db, err := database.Open(filepath.Join(dir, "mesh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	lib := repository.NewLibrary(db)
+	ctx := context.Background()
+	if err := lib.Upsert(ctx, &repository.LibraryGame{
+		SteamAppID: 77, Title: "Hook Game", ExePath: filepath.Join(dir, "hook.exe"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var alive atomic.Bool
+	alive.Store(true)
+	var started, stopped atomic.Int64
+	r := New(lib, nil, nil, nil)
+	defer r.Close()
+	r.startProcess = func(string, []string, string) (int, error) { return 9001, nil }
+	r.treeAlive = func(int) bool { return alive.Load() }
+	r.pollInterval = 5 * time.Millisecond
+	r.OnStart = func(appID int64) { started.Store(appID) }
+	r.OnStop = func(appID int64) { stopped.Store(appID) }
+
+	if err := r.Launch(ctx, 77); err != nil {
+		t.Fatal(err)
+	}
+	if started.Load() != 77 {
+		t.Fatalf("OnStart appID = %d, want 77", started.Load())
+	}
+	alive.Store(false)
+	deadline := time.Now().Add(5 * time.Second)
+	for stopped.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if stopped.Load() != 77 {
+		t.Fatalf("OnStop appID = %d, want 77", stopped.Load())
+	}
+}

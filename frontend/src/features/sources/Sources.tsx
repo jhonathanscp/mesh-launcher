@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, CloudDownload, FileJson2, Link2, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, Check, CloudDownload, FileJson2, Link2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
   addSource,
+  applySourceChanges,
+  hasWailsBindings,
   importLocalSource,
   listServerMirrors,
   listSources,
   removeSource,
   selectJSONFile,
-  setServerMirrorEnabled,
   syncAllSources,
   syncSource,
-  toggleSource,
+  type LocalToggleChange,
+  type MirrorToggleChange,
   type ServerMirror,
   type Source,
   type SyncStatus,
@@ -92,31 +94,43 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
   const [importing, setImporting] = useState(false);
   const [syncing, setSyncing] = useState<Record<string, boolean>>({});
   const [syncingAll, setSyncingAll] = useState(false);
-  const [togglingSlug, setTogglingSlug] = useState<string | null>(null);
+  const [applyingPending, setApplyingPending] = useState(false);
+  const [pendingMirrors, setPendingMirrors] = useState<Record<string, MirrorToggleChange>>({});
+  const [pendingLocals, setPendingLocals] = useState<Record<string, boolean>>({});
+  const pendingMirrorsRef = useRef<Record<string, MirrorToggleChange>>({});
+  const pendingLocalsRef = useRef<Record<string, boolean>>({});
   const [removeTarget, setRemoveTarget] = useState<Source | null>(null);
   const [removing, setRemoving] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  useEffect(() => {
+    pendingMirrorsRef.current = pendingMirrors;
+  }, [pendingMirrors]);
+
+  useEffect(() => {
+    pendingLocalsRef.current = pendingLocals;
+  }, [pendingLocals]);
+
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       setSources(await listSources());
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
-  const loadServerMirrors = useCallback(async () => {
-    setServerLoading(true);
+  const loadServerMirrors = useCallback(async (silent = false) => {
+    if (!silent) setServerLoading(true);
     try {
       setServerMirrors(await listServerMirrors());
       setServerError(null);
     } catch (err) {
       setServerError(errorMessage(err));
     } finally {
-      setServerLoading(false);
+      if (!silent) setServerLoading(false);
     }
   }, []);
 
@@ -126,13 +140,27 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
   }, [load, loadServerMirrors]);
 
   // Cada fonte terminada (sucesso ou erro) recarrega contadores e listas
-  // imediatamente — sem precisar trocar de tela e voltar.
+  // silenciosamente — sem substituir cards por skeletons nem piscar a tela.
   useEffect(() => {
     if (refreshTick > 0) {
-      void load();
-      void loadServerMirrors();
+      void load(true);
+      void loadServerMirrors(true);
     }
   }, [refreshTick, load, loadServerMirrors]);
+
+  // Ao sair da aba Fontes com toggles pendentes, aplica em lote em background.
+  useEffect(() => {
+    return () => {
+      if (!hasWailsBindings()) return;
+      const mirrors = Object.values(pendingMirrorsRef.current);
+      const locals: LocalToggleChange[] = Object.entries(pendingLocalsRef.current).map(([id, enabled]) => ({
+        id,
+        enabled,
+      }));
+      if (mirrors.length === 0 && locals.length === 0) return;
+      void applySourceChanges(mirrors, locals).catch(() => undefined);
+    };
+  }, []);
 
   // Fontes do próprio servidor aparecem SOMENTE na seção do servidor.
   const serverURLs = new Set(serverMirrors.map((m) => m.mirror_url.replace(/\/$/, "").toLowerCase()));
@@ -190,38 +218,73 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
     }
   };
 
-  const handleToggle = async (source: Source, enabled: boolean) => {
-    setSources((prev) => prev.map((item) => (item.id === source.id ? { ...item, enabled } : item)));
-    try {
-      await toggleSource(source.id, enabled);
-    } catch (err) {
-      setError(errorMessage(err));
-      await load();
-    }
+  const handleToggle = (source: Source, enabled: boolean) => {
+    setError(null);
+    setPendingLocals((prev) => {
+      const next = { ...prev };
+      if (enabled === source.enabled) {
+        delete next[source.id];
+      } else {
+        next[source.id] = enabled;
+      }
+      return next;
+    });
   };
 
-  const handleServerToggle = async (mirror: ServerMirror, enabled: boolean) => {
-    setTogglingSlug(mirror.slug);
+  const handleServerToggle = (mirror: ServerMirror, enabled: boolean) => {
     setError(null);
     setNotice(null);
-    setServerMirrors((prev) =>
-      prev.map((item) => (item.slug === mirror.slug ? { ...item, enabled } : item)),
-    );
+    setPendingMirrors((prev) => {
+      const next = { ...prev };
+      if (enabled === mirror.enabled) {
+        delete next[mirror.slug];
+      } else {
+        next[mirror.slug] = {
+          slug: mirror.slug,
+          name: mirror.name,
+          mirror_url: mirror.mirror_url,
+          enabled,
+        };
+      }
+      return next;
+    });
+  };
+
+  const pendingMirrorsList = Object.values(pendingMirrors);
+  const pendingLocalsList: LocalToggleChange[] = Object.entries(pendingLocals).map(([id, enabled]) => ({
+    id,
+    enabled,
+  }));
+  const pendingCount = pendingMirrorsList.length + pendingLocalsList.length;
+
+  const handleDiscardPending = () => {
+    setPendingMirrors({});
+    setPendingLocals({});
+  };
+
+  const handleApplyPending = async () => {
+    if (pendingCount === 0) return;
+    setApplyingPending(true);
+    setError(null);
+    setNotice(null);
     try {
-      await setServerMirrorEnabled(mirror.slug, mirror.name, mirror.mirror_url, enabled);
+      await applySourceChanges(pendingMirrorsList, pendingLocalsList);
+      const activatingCount =
+        pendingMirrorsList.filter((m) => m.enabled).length +
+        pendingLocalsList.filter((l) => l.enabled).length;
+      setPendingMirrors({});
+      setPendingLocals({});
+      await load(true);
+      await loadServerMirrors(true);
       setNotice(
-        enabled
-          ? `Fonte "${mirror.name}" ativada — sincronizando em segundo plano.`
-          : `Fonte "${mirror.name}" desativada neste aparelho.`,
+        activatingCount > 0
+          ? "Alterações aplicadas — fontes ativadas sincronizando em segundo plano."
+          : "Alterações de fontes aplicadas.",
       );
-      await load();
-      await loadServerMirrors();
     } catch (err) {
       setError(errorMessage(err));
-      await load();
-      await loadServerMirrors();
     } finally {
-      setTogglingSlug(null);
+      setApplyingPending(false);
     }
   };
 
@@ -242,7 +305,7 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
       }
     } finally {
       setSyncing((prev) => ({ ...prev, [source.id]: false }));
-      await load();
+      await load(true);
     }
   };
 
@@ -262,8 +325,8 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
       }
     } finally {
       setSyncingAll(false);
-      await load();
-      await loadServerMirrors();
+      await load(true);
+      await loadServerMirrors(true);
     }
   };
 
@@ -353,13 +416,16 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
         ) : (
           serverMirrors.map((mirror, index) => {
             const badge = serverStatusBadge(mirror);
-            const toggling = togglingSlug === mirror.slug;
+            const effectiveEnabled = pendingMirrors[mirror.slug]?.enabled ?? mirror.enabled;
+            const isDirty = Object.prototype.hasOwnProperty.call(pendingMirrors, mirror.slug);
             const mirrorSyncing = Boolean(mirror.source_id) && isSyncingSource(mirror.source_id ?? "");
             return (
               <article
                 key={mirror.slug}
                 style={{ animationDelay: `${Math.min(index * 35, 240)}ms` }}
-                className="animate-card-enter flex flex-col gap-gutter-md rounded-md border border-mesh-border bg-surface p-gutter-lg transition-colors hover:border-primary-glow/60"
+                className={`animate-card-enter flex flex-col gap-gutter-md rounded-md border bg-surface p-gutter-lg transition-colors hover:border-primary-glow/60 ${
+                  isDirty ? "border-secondary/60" : "border-mesh-border"
+                }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-gutter-lg">
                   <div className="flex min-w-0 flex-wrap items-center gap-gutter-md">
@@ -369,12 +435,17 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
                       {badge.label}
                     </span>
                     <h3 className="truncate text-title-md font-semibold text-on-surface">{mirror.name}</h3>
+                    {isDirty && (
+                      <span className="rounded-sm border border-secondary/40 bg-primary/20 px-2 py-0.5 text-label-sm font-semibold text-secondary-soft">
+                        Pendente
+                      </span>
+                    )}
                   </div>
                   <Switch
-                    checked={mirror.enabled}
-                    disabled={toggling}
-                    onChange={(checked) => void handleServerToggle(mirror, checked)}
-                    label={mirror.enabled ? `Desativar fonte ${mirror.name}` : `Ativar fonte ${mirror.name}`}
+                    checked={effectiveEnabled}
+                    disabled={applyingPending}
+                    onChange={(checked) => handleServerToggle(mirror, checked)}
+                    label={effectiveEnabled ? `Desativar fonte ${mirror.name}` : `Ativar fonte ${mirror.name}`}
                   />
                 </div>
                 <p className="text-body-sm text-on-surface-variant tabular-nums">
@@ -388,7 +459,6 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
                   {mirror.source_id
                     ? ` • ${numberPtBR.format(mirror.local_linked_count)} vinculados de ${numberPtBR.format(mirror.local_items_count)} itens neste aparelho`
                     : ""}
-                  {toggling ? (mirror.enabled ? " • Ativando…" : " • Desativando…") : ""}
                 </p>
               </article>
             );
@@ -448,30 +518,41 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
             local ou ative uma fonte disponível no servidor.
           </p>
         ) : (
-          manualSources.map((source, index) => (
+          manualSources.map((source, index) => {
+            const effectiveEnabled = pendingLocals[source.id] ?? source.enabled;
+            const isDirty = Object.prototype.hasOwnProperty.call(pendingLocals, source.id);
+            return (
             <article
               key={source.id}
               style={{ animationDelay: `${Math.min(index * 35, 240)}ms` }}
-              className="animate-card-enter flex flex-col gap-gutter-md rounded-md border border-mesh-border bg-surface p-gutter-lg transition-colors hover:border-primary-glow/60"
+              className={`animate-card-enter flex flex-col gap-gutter-md rounded-md border bg-surface p-gutter-lg transition-colors hover:border-primary-glow/60 ${
+                isDirty ? "border-secondary/60" : "border-mesh-border"
+              }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-gutter-lg">
                 <div className="flex min-w-0 flex-wrap items-center gap-gutter-md">
                   <span
                     className={`rounded-sm border px-2 py-0.5 text-label-sm font-semibold ${
-                      source.enabled
+                      effectiveEnabled
                         ? "border-success/40 bg-success/10 text-success"
                         : "border-mesh-border bg-surface-variant text-on-surface-variant"
                     } ${isSyncingSource(source.id) ? "animate-pulse" : ""}`}
                   >
-                    {source.enabled ? "Ativa" : "Inativa"}
+                    {effectiveEnabled ? "Ativa" : "Inativa"}
                   </span>
                   <h3 className="truncate text-title-md font-semibold text-on-surface">{source.name}</h3>
+                  {isDirty && (
+                    <span className="rounded-sm border border-secondary/40 bg-primary/20 px-2 py-0.5 text-label-sm font-semibold text-secondary-soft">
+                      Pendente
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-gutter-md">
                   <Switch
-                    checked={source.enabled}
-                    onChange={(checked) => void handleToggle(source, checked)}
-                    label={source.enabled ? "Pausar fonte" : "Ativar fonte"}
+                    checked={effectiveEnabled}
+                    disabled={applyingPending}
+                    onChange={(checked) => handleToggle(source, checked)}
+                    label={effectiveEnabled ? "Pausar fonte" : "Ativar fonte"}
                   />
                 </div>
               </div>
@@ -515,9 +596,31 @@ export function Sources({ syncStatus = null, refreshTick = 0 }: SourcesProps) {
                 </p>
               )}
             </article>
-          ))
+            );
+          })
         )}
       </section>
+
+      {pendingCount > 0 && (
+        <div
+          className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-gutter-md rounded-md border border-secondary/50 bg-surface-variant/95 px-gutter-lg py-gutter-md shadow-2xl backdrop-blur-md"
+          role="status"
+          aria-live="polite"
+        >
+          <p className="text-body-md text-on-surface">
+            <strong className="font-mono text-secondary-soft">{pendingCount}</strong>{" "}
+            {pendingCount === 1 ? "alteração pendente" : "alterações pendentes"} — será aplicada automaticamente ao sair da tela.
+          </p>
+          <div className="flex items-center gap-gutter-sm">
+            <SecondaryButton disabled={applyingPending} onClick={handleDiscardPending}>
+              Descartar
+            </SecondaryButton>
+            <PrimaryButton disabled={applyingPending} onClick={() => void handleApplyPending()}>
+              <Check size={15} /> {applyingPending ? "Aplicando…" : "Aplicar agora"}
+            </PrimaryButton>
+          </div>
+        </div>
+      )}
 
       {removeTarget && (
         <ConfirmModal

@@ -6,56 +6,69 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // instanceLock é o arquivo de marca de instância única
-// (<UserConfigDir>/mesh/instance.lock, contendo o PID dono). O app é
-// tray-first: fechar a janela NÃO encerra o processo. Sem instância única,
-// abrir o atalho/exe de novo cria um segundo processo disputando o mesmo
-// SQLite e o mesmo servidor (sincronizações duplicadas e lentas).
+// (<UserConfigDir>/mesh/instance.lock, contendo o PID dono).
 type instanceLock struct {
 	path string
 }
 
 // acquireInstanceLock tenta assumir a marca de instância única no diretório
-// de configuração padrão. acquired=false significa "outra instância viva já
-// está rodando — esta deve encerrar".
+// de configuração padrão, tolerando até 5s de backoff para relançamentos
+// imediatos pós-atualização.
 func acquireInstanceLock() (*instanceLock, bool) {
 	base, err := os.UserConfigDir()
 	if err != nil {
-		// Sem diretório resolvível: não bloquear a abertura por isso.
 		return &instanceLock{}, true
 	}
-	return acquireInstanceLockAt(filepath.Join(base, "mesh"))
+	return acquireInstanceLockAtWithRetry(filepath.Join(base, "mesh"), 5*time.Second, 250*time.Millisecond)
 }
 
 func acquireInstanceLockAt(dir string) (*instanceLock, bool) {
+	return acquireInstanceLockAtWithRetry(dir, 0, 0)
+}
+
+func acquireInstanceLockAtWithRetry(dir string, maxWait, step time.Duration) (*instanceLock, bool) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return &instanceLock{}, true
 	}
 	path := filepath.Join(dir, "instance.lock")
-	for attempt := 0; attempt < 3; attempt++ {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err == nil {
-			_, _ = fmt.Fprintln(f, os.Getpid())
-			_ = f.Sync()
-			_ = f.Close()
-			return &instanceLock{path: path}, true
+	deadline := time.Now().Add(maxWait)
+
+	for {
+		for attempt := 0; attempt < 3; attempt++ {
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+			if err == nil {
+				_, _ = fmt.Fprintln(f, os.Getpid())
+				_ = f.Sync()
+				_ = f.Close()
+				return &instanceLock{path: path}, true
+			}
+			if !os.IsExist(err) {
+				return &instanceLock{}, true
+			}
+			data, rerr := os.ReadFile(path)
+			pid, perr := strconv.Atoi(strings.TrimSpace(string(data)))
+			if rerr == nil && perr == nil && pid > 0 && processAlive(pid) {
+				break
+			}
+			_ = os.Remove(path)
 		}
-		if !os.IsExist(err) {
-			// Erro inesperado de FS: não impedir a abertura.
-			return &instanceLock{}, true
-		}
-		// Marca existe: dono vivo?
-		data, rerr := os.ReadFile(path)
-		pid, perr := strconv.Atoi(strings.TrimSpace(string(data)))
-		if rerr == nil && perr == nil && pid > 0 && processAlive(pid) {
+
+		if maxWait <= 0 || !time.Now().Before(deadline) {
 			return nil, false
 		}
-		// Dono morto (ou marca ilegível): assume removendo a marca velha.
-		_ = os.Remove(path)
+		wait := step
+		if wait <= 0 {
+			wait = 100 * time.Millisecond
+		}
+		if rem := time.Until(deadline); rem < wait {
+			wait = rem
+		}
+		time.Sleep(wait)
 	}
-	return nil, false
 }
 
 // Release remove a marca somente se ela ainda for nossa.

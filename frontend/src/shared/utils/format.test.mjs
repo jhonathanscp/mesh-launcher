@@ -2,7 +2,7 @@
 // Rodar: npm run test:utils  (requer Node >= 22.6 para --experimental-strip-types)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { errorMessage, isNotFoundError } from "./format.ts";
+import { classifyURI, countActiveExploreFilters, errorMessage, isNotFoundError } from "./format.ts";
 
 test("errorMessage sanitiza erros técnicos crus para PT-BR amigável", () => {
   const cases = [
@@ -62,4 +62,44 @@ test("isNotFoundError reconhece 404/NOT_FOUND crus", () => {
   assert.equal(isNotFoundError(new Error("serverclient: NOT_FOUND (HTTP 404): x")), true);
   assert.equal(isNotFoundError("HTTP 404"), true);
   assert.equal(isNotFoundError(new Error("serverclient: HTTP 500: boom")), false);
+});
+
+test("countActiveExploreFilters zera ao voltar aos padrões", () => {
+  const defaults = {
+    query: "",
+    genre: "Todos",
+    onlyWithSources: false,
+    sourceId: "",
+    protocol: "",
+    yearRange: "",
+    onlyCloudSave: false,
+    sortBy: "trending",
+  };
+  assert.equal(countActiveExploreFilters(defaults), 0);
+  assert.equal(countActiveExploreFilters({ ...defaults, sourceId: "src-1" }), 1);
+  assert.equal(countActiveExploreFilters({ ...defaults, sourceId: "" }), 0);
+  assert.equal(countActiveExploreFilters({ ...defaults, sortBy: "popular" }), 1);
+  assert.equal(
+    countActiveExploreFilters({
+      ...defaults,
+      query: "factorio",
+      genre: "RPG",
+      onlyWithSources: true,
+      protocol: "http",
+      sortBy: "recent",
+    }),
+    5,
+  );
+});
+
+test("classifyURI evita duplicação HTTP • HTTP Direto e reconhece hosters", () => {
+  assert.deepEqual(classifyURI("https://example.invalid/game.zip"), {
+    uri: "https://example.invalid/game.zip",
+    protocol: "http",
+    label: "HTTP Direto",
+  });
+  assert.equal(classifyURI("https://gofile.io/d/abc").label, "HTTP • Gofile");
+  assert.equal(classifyURI("https://fuckingfast.co/abc").label, "HTTP • FuckingFast");
+  assert.equal(classifyURI("https://rootz.so/d/xyz").label, "HTTP • Rootz");
+  assert.equal(classifyURI("magnet:?xt=urn:btih:abc").label, "Torrent");
 });

@@ -277,6 +277,8 @@ Retorna os detalhes completos de um jogo específico.
   "slug": "cyberpunk-2077",
   "cover_url": "[https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1091500/library_600x900.jpg](https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1091500/library_600x900.jpg)",
   "banner_url": "[https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1091500/library_hero.jpg](https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1091500/library_hero.jpg)",
+  "trailer_url": "[https://video.akamai.steamstatic.com/store_trailers/256812115/movie480_vp9.webm](https://video.akamai.steamstatic.com/store_trailers/256812115/movie480_vp9.webm)",
+  "trailer_thumb_url": "[https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1091500/movie.293x165.jpg](https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1091500/movie.293x165.jpg)",
   "screenshots": [
     "[https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1091500/ss_1.jpg](https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1091500/ss_1.jpg)"
   ],
@@ -470,7 +472,7 @@ Catálogo de fontes espelhadas disponíveis no servidor para usuários autentica
 Sincronização incremental do catálogo oficial para o SQLite local (Catalog-First — o launcher **não** usa mais `POST /catalog/resolve` ao sincronizar fontes; o matching título→jogo é 100% local contra este catálogo).
 * **Auth:** Sim (`Bearer` obrigatório — `401 UNAUTHORIZED` sem token válido)
 * **Query params:** `since` (RFC3339 opcional, `updated_at > since`), `after_id` (cursor int64, padrão `0`), `limit` (padrão `2000`, máx `5000`), ordenado por `app_id ASC`.
-* **Response `200 OK`:** `{ "items": [...], "has_more": bool, "next_after_id": int64, "server_time": RFC3339 }` com itens leves: `app_id`, `name`, `normalized_name`, `cover_url`, `header_url`, `genres`, `popularity_score`, `release_year`, `save_paths_win`, `save_paths_linux`, `updated_at` (sem descrição/screenshots).
+* **Response `200 OK`:** `{ "items": [...], "has_more": bool, "next_after_id": int64, "server_time": RFC3339 }` com itens leves: `app_id`, `name`, `normalized_name`, `cover_url`, `header_url`, `genres`, `popularity_score`, `trending_rank` (inteiro `>= 0`; `1..100` = ranking semanal em alta, `0` = fora do top semanal), `release_year`, `save_paths_win`, `save_paths_linux`, `updated_at` (sem descrição/screenshots).
 * **ETag/304:** `ETag` derivado de contagem total + maior `updated_at` + parâmetros da página; `If-None-Match` coincidente → `304 Not Modified`. O launcher guarda `catalog_last_synced_at`/`catalog_etag` em `catalog_meta` e só avança o watermark para o maior `updated_at` recebido (reutilizando o par no próximo 304).
 * **gzip:** suportado via `Accept-Encoding: gzip`.
 * **Detalhes sob demanda:** `GET /api/v1/catalog/{appId}` (alias de `GET /api/v1/games/{appId}`) traz descrição/screenshots na abertura da página do jogo; o launcher persiste no SQLite após o primeiro acesso.

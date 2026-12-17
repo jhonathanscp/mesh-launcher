@@ -63,7 +63,7 @@ func TestParseHydraValidAndFiltersMagnets(t *testing.T) {
 		if first.URIs[0].Protocol != sources.ProtocolTorrent || first.URIs[0].Label != "Torrent" {
 			t.Errorf("URI[0] = %+v, want torrent/Torrent", first.URIs[0])
 		}
-		if first.URIs[1].Protocol != sources.ProtocolHTTP || first.URIs[1].Label != "HTTP • HTTP Direto" {
+		if first.URIs[1].Protocol != sources.ProtocolHTTP || first.URIs[1].Label != "HTTP Direto" {
 			t.Errorf("URI[1] = %+v, want http/HTTP Direto", first.URIs[1])
 		}
 	}
@@ -145,7 +145,9 @@ func TestClassifyURI(t *testing.T) {
 		{"magnet:?xt=urn:btih:abc", true, "torrent", "Torrent"},
 		{"https://example.invalid/game.torrent", true, "torrent", "Torrent"},
 		{"https://gofile.io/d/abc", true, "http", "HTTP • Gofile"},
-		{"http://example.invalid/game.zip", true, "http", "HTTP • HTTP Direto"},
+		{"https://fuckingfast.co/abc", true, "http", "HTTP • FuckingFast"},
+		{"https://rootz.so/d/xyz", true, "http", "HTTP • Rootz"},
+		{"http://example.invalid/game.zip", true, "http", "HTTP Direto"},
 		{"ftp://example.invalid/x", false, "", ""},
 		{"magnet:xt=sem-interrogacao", false, "", ""},
 		{"", false, "", ""},

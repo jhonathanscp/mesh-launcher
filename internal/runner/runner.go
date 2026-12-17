@@ -113,6 +113,10 @@ type Runner struct {
 	saver   SaveSyncer
 	emitter EventEmitter
 
+	// Hooks opcionais de sessão (pausa/retomada de downloads e bandeja).
+	OnStart func(appID int64)
+	OnStop  func(appID int64)
+
 	startProcess func(exe string, args []string, dir string) (int, error)
 	treeAlive    func(rootPID int) bool
 	now          func() time.Time
@@ -180,6 +184,9 @@ func (r *Runner) Launch(ctx context.Context, appID int64) error {
 	r.emitter.Emit(EventGameState, GameStateEvent{
 		AppID: appID, State: StateRunning, PID: pid, StartedAt: sess.startedAt,
 	})
+	if r.OnStart != nil {
+		r.OnStart(appID)
+	}
 	go r.monitor(sess)
 	return nil
 }
@@ -235,6 +242,9 @@ func (r *Runner) finish(sess *session) {
 	r.emitter.Emit(EventGameState, GameStateEvent{
 		AppID: sess.appID, State: StateStopped, PID: sess.pid, StartedAt: sess.startedAt,
 	})
+	if r.OnStop != nil {
+		r.OnStop(sess.appID)
+	}
 
 	// Sincroniza o playtime acumulado (se estiver offline, a próxima
 	// sessão reenvia o total acumulado lido do SQLite).

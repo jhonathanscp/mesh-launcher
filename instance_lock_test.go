@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestInstanceLockSingleInstance(t *testing.T) {
@@ -53,4 +54,22 @@ func TestProcessAliveSelf(t *testing.T) {
 	if processAlive(0) || processAlive(-1) {
 		t.Error("PID inválido não deveria estar vivo")
 	}
+}
+
+func TestInstanceLockRetriesDuringRestartShutdown(t *testing.T) {
+	dir := t.TempDir()
+	lock, ok := acquireInstanceLockAt(dir)
+	if !ok || lock == nil {
+		t.Fatal("primeira aquisição deveria ser aceita")
+	}
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		lock.Release()
+	}()
+
+	reacquired, ok := acquireInstanceLockAtWithRetry(dir, time.Second, 20*time.Millisecond)
+	if !ok || reacquired == nil {
+		t.Fatal("retry deveria adquirir após Release da instância anterior")
+	}
+	reacquired.Release()
 }

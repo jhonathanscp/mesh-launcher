@@ -17,6 +17,8 @@ type RoutedProvider struct {
 }
 
 var _ DownloadProvider = (*RoutedProvider)(nil)
+var _ GamePauseController = (*RoutedProvider)(nil)
+var _ IdleSuspender = (*RoutedProvider)(nil)
 
 // NewRoutedProvider monta o roteador. Os sub-providers devem ter sido
 // construídos com o mesmo repositório; o emitter real é o do roteador.
@@ -152,4 +154,44 @@ func (p *RoutedProvider) Close() error {
 		errs = append(errs, p.http.Close())
 	}
 	return errors.Join(errs...)
+}
+
+// PauseAllForGame pausa downloads ativos (torrent + HTTP) marcando pause_reason='game'.
+func (p *RoutedProvider) PauseAllForGame(ctx context.Context) error {
+	var errs []error
+	if p.torrent != nil {
+		if err := p.torrent.PauseAllForGame(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if p.http != nil {
+		if err := p.http.PauseAllForGame(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ResumeAutoPaused retoma somente downloads pausados automaticamente ao iniciar jogo.
+func (p *RoutedProvider) ResumeAutoPaused(ctx context.Context) error {
+	var errs []error
+	if p.torrent != nil {
+		if err := p.torrent.ResumeAutoPaused(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if p.http != nil {
+		if err := p.http.ResumeAutoPaused(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// SuspendIfIdle libera o cliente torrent ocioso ao entrar na bandeja.
+func (p *RoutedProvider) SuspendIfIdle() error {
+	if p.torrent != nil {
+		return p.torrent.SuspendIfIdle()
+	}
+	return nil
 }

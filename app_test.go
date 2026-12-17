@@ -610,3 +610,37 @@ func TestAddGameToLibraryAndCustomSavePath(t *testing.T) {
 		t.Errorf("resolved = %q, want caminho expandido terminando em MeshTestSaves/Stray", resolved)
 	}
 }
+
+func TestApplySourceChangesBatch(t *testing.T) {
+	app := newTestApp(t, authMux())
+	if _, err := app.Login("jogador@exemplo.com", "SenhaForte123!"); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	localSrc, err := app.AddSource("Fonte Local", "https://local.invalid/source.json")
+	if err != nil {
+		t.Fatalf("AddSource: %v", err)
+	}
+	mirrorURL := app.client.BaseURL() + "/mirrors/fitgirl.json"
+
+	err = app.ApplySourceChanges(
+		[]MirrorToggleChange{{Slug: "fitgirl", Name: "FitGirl Repacks", MirrorURL: mirrorURL, Enabled: true}},
+		[]LocalToggleChange{{ID: localSrc.ID, Enabled: false}},
+	)
+	if err != nil {
+		t.Fatalf("ApplySourceChanges: %v", err)
+	}
+
+	updatedLocal, err := app.sources.GetByID(context.Background(), localSrc.ID)
+	if err != nil || updatedLocal.Enabled {
+		t.Fatalf("fonte local deveria estar desabilitada: %+v err=%v", updatedLocal, err)
+	}
+	mirrorSrc, err := app.sources.GetByURL(context.Background(), mirrorURL)
+	if err != nil || !mirrorSrc.Enabled {
+		t.Fatalf("espelho deveria estar habilitado: %+v err=%v", mirrorSrc, err)
+	}
+	synced := waitForSourceItems(t, app, mirrorSrc.ID, 1)
+	if !synced.Enabled {
+		t.Errorf("espelho deveria permanecer habilitado após sync em lote: %+v", synced)
+	}
+	_ = app.syncer.WaitForIdle(context.Background())
+}
